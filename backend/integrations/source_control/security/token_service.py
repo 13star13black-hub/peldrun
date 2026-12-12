@@ -469,6 +469,118 @@ class TokenService(TokenServicePort):
             last_refreshed_at=record.last_refreshed_at,
         )
 
+    def pick_valid_account(
+        self,
+        provider: ProviderId | str,
+        *,
+        prefer_account_id: Optional[str] = None,
+    ) -> Optional[TokenInfo]:
+        """
+        Select the best stored account for `provider`.
+
+        Why this exists
+        ---------------
+        A user who re-authenticates repeatedly accumulates one
+        stored token per distinct ``(account_id, base_url)`` pair.
+        Old tokens are NOT removed automatically: the vault keeps
+        them so the user can switch between accounts, and
+        ``revoke`` only removes the exact identity it is given.
+        The result is a mixture of valid and expired entries for
+        the same provider.
+
+        Before this helper existed, every tool that needed "the
+        account to use" without an explicit hint did
+        ``for_provider[0]``. Because ``list_stored()`` sorts by
+        ``(provider, base_url, account_id)``, the chosen entry was
+        the ALPHABETICALLY FIRST ``account_id`` — which is often an
+        OLD expired token from a previous authorization. GitHub
+        then rejected every API call with a 401, and the UI still
+        showed ``is_connected: true`` because ``connections.json``
+        referenced a different (valid) account.
+
+        Selection logic
+        ---------------
+        1. If ``prefer_account_id`` is provided and matches a
+           stored entry, return that entry unconditionally. The
+           caller knows what it wants; the helper does not second-
+           guess.
+        2. Otherwise, return the non-expired entry with the
+           LATEST ``expires_at``. "Latest expiry" is a safe proxy
+           for "most recently issued": GitHub device-flow tokens
+           all have the same TTL (~8 hours), so the newest
+           issuance also has the latest expiry. This guarantees
+           the freshly authorized token wins over older ones.
+        3. If every stored token is expired (or has no
+           ``expires_at`` so it cannot be verified as valid),
+           fall back to the first entry. The caller receives a
+           token, and the provider's 401 — surfaced as
+           ``AUTH_REQUIRED`` — tells the user to re-authorize.
+           This is strictly better than returning ``None``,
+           which would hide the actual cause.
+
+        Returns ``None`` when:
+            - no token is stored for the provider; OR
+            - ``prefer_account_id`` is provided but does not match
+              any stored entry (the caller asked for a specific
+              account that does not exist).
+        """
+        provider_id = (
+            provider
+            if isinstance(provider, ProviderId)
+            else ProviderId(str(provider).strip().lower())
+        )
+        stored = [
+            entry
+            for entry in self.list_stored()
+            if entry.provider == provider_id
+        ]
+        if not stored:
+            return None
+
+        # Explicit account request: honor it exactly.
+        if prefer_account_id:
+            for entry in stored:
+                if entry.account_id == prefer_account_id:
+                    return entry
+            return None
+
+        # Prefer non-expired tokens, sorted by latest expiry.
+        now = _utc_now()
+        valid: List[TokenInfo] = []
+        for entry in stored:
+            expires = entry.expires_at
+            if expires is None:
+                # No expiry information: cannot prove it is stale,
+                # so treat it as a candidate. GitHub device-flow
+                # tokens always carry an expiry; this branch is
+                # for tokens stored by other paths that omit it.
+                valid.append(entry)
+                continue
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=timezone.utc)
+            if expires > now:
+                valid.append(entry)
+
+        if valid:
+            # `expires_at` may be None for legacy entries; treat
+            # them as the OLDEST possible expiry so they never win
+            # over a dated one.
+            max_dt = datetime.max.replace(tzinfo=timezone.utc)
+            valid.sort(
+                key=lambda e: (
+                    e.expires_at if e.expires_at is not None else max_dt,
+                    e.account_id,
+                ),
+                reverse=True,
+            )
+            return valid[0]
+
+        # Every token is expired. Returning the first is better
+        # than returning None: the caller can still attempt the
+        # call, and the provider's 401 surfaces as AUTH_REQUIRED
+        # with an actionable message.
+        return stored[0]
+
     async def refresh(
         self,
         provider: ProviderId,

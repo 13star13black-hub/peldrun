@@ -331,18 +331,50 @@ class ReadFileTool(SourceControlTool):
         """
         Return the `RepositoryRef` for `repository_id`.
 
-        The adapter's `read_file` expects a `RepositoryRef` with a
-        valid `namespace`/`name`, but the caller supplies only the
-        stable ID. We therefore list repositories and match by ID.
+        The caller may supply one of three forms:
+
+            1. The provider's stable numeric ID (e.g. ``598653462``).
+            2. The full name ``namespace/name`` (e.g.
+               ``mtaman/mtaman``).
+            3. The bare ``name`` (e.g. ``mtaman``).
+
+        Matching is attempted in that order of specificity so a
+        numeric ID never accidentally matches a file path segment,
+        and a full name never accidentally matches a different
+        owner's bare name. This mirrors the matching logic used by
+        ``list_branches``, ``get_repository``, and
+        ``create_workspace`` so all tools accept the same shapes.
+
+        The `provider`, `account_id`, and `base_url` parameters are
+        accepted for API symmetry with the caller (which already
+        has them) but are not used here: the adapter resolves the
+        listing from the token, not from the identity. They are
+        kept in the signature so a future change that needs to
+        perform a pre-flight check can do so without a breaking
+        refactor.
         """
+        # `provider`, `account_id`, `base_url` are intentionally
+        # unused; see the docstring.
+        _ = provider, account_id, base_url
+
         listing = await adapter.list_repositories(
             page=1, page_size=100, token=token
         )
+        target = repository_id.strip()
         for repo in listing:
-            if (
-                isinstance(repo, RepositoryRef)
-                and repo.repository_id == repository_id
-            ):
+            if not isinstance(repo, RepositoryRef):
+                continue
+            if repo.repository_id == target:
+                return repo
+        for repo in listing:
+            if not isinstance(repo, RepositoryRef):
+                continue
+            if repo.full_name() == target:
+                return repo
+        for repo in listing:
+            if not isinstance(repo, RepositoryRef):
+                continue
+            if repo.name == target:
                 return repo
         return None
 
@@ -378,7 +410,14 @@ class ReadFileTool(SourceControlTool):
                     f"'{account_id_override}'."
                 ),
             )
-        chosen = for_provider[0]
+        # Prefer the newest non-expired stored token. See
+        # `list_repositories._resolve_account` for the full
+        # rationale; in short, `for_provider[0]` selects the
+        # alphabetically first account, which may be an expired
+        # token left over from a previous authorization.
+        chosen = token_service.pick_valid_account(provider)
+        if chosen is None:
+            chosen = for_provider[0]
         return chosen.account_id, chosen.base_url
 
     # --- Helpers --------------------------------------------------------

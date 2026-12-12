@@ -264,15 +264,46 @@ class ListBranchesTool(SourceControlTool):
         repository_id: str,
         token: str,
     ) -> Optional[RepositoryRef]:
-        """Return the `RepositoryRef` for `repository_id`."""
+        """
+        Return the `RepositoryRef` for `repository_id`.
+
+        The caller may supply one of three forms:
+
+            1. The provider's stable numeric ID (e.g. ``598653462``).
+               This is what the API returns as ``repository_id`` and
+               is what ``create_workspace`` echoes back.
+            2. The full name ``namespace/name`` (e.g.
+               ``mtaman/mtaman``). This is what the model most often
+               produces because it is the human-friendly identifier
+               shown in ``list_repositories`` output.
+            3. The bare ``name`` (e.g. ``mtaman``). Rarely used, but
+               permitted for symmetry with the other tools.
+
+        Matching is attempted in that order of specificity so a
+        numeric ID never accidentally matches a branch name, and a
+        full name never accidentally matches a different owner's
+        bare name. This mirrors the matching logic already used by
+        ``get_repository`` and ``create_workspace`` so all tools
+        accept the same shapes.
+        """
         listing = await adapter.list_repositories(
             page=1, page_size=100, token=token
         )
+        target = repository_id.strip()
         for repo in listing:
-            if (
-                isinstance(repo, RepositoryRef)
-                and repo.repository_id == repository_id
-            ):
+            if not isinstance(repo, RepositoryRef):
+                continue
+            if repo.repository_id == target:
+                return repo
+        for repo in listing:
+            if not isinstance(repo, RepositoryRef):
+                continue
+            if repo.full_name() == target:
+                return repo
+        for repo in listing:
+            if not isinstance(repo, RepositoryRef):
+                continue
+            if repo.name == target:
                 return repo
         return None
 
@@ -308,7 +339,14 @@ class ListBranchesTool(SourceControlTool):
                     f"'{account_id_override}'."
                 ),
             )
-        chosen = for_provider[0]
+        # Prefer the newest non-expired stored token. See
+        # `list_repositories._resolve_account` for the full
+        # rationale; in short, `for_provider[0]` selects the
+        # alphabetically first account, which may be an expired
+        # token left over from a previous authorization.
+        chosen = token_service.pick_valid_account(provider)
+        if chosen is None:
+            chosen = for_provider[0]
         return chosen.account_id, chosen.base_url
 
     # --- Helpers --------------------------------------------------------

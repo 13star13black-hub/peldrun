@@ -738,7 +738,17 @@ class PushBranchTool(SourceControlTool):
                     },
                 )
         else:
-            chosen = for_provider[0]
+            # Prefer the newest non-expired stored token. See
+            # `list_repositories._resolve_account` for the full
+            # rationale; in short, `for_provider[0]` selects the
+            # alphabetically first account, which may be an expired
+            # token left over from a previous authorization. A
+            # rejected credential here surfaces as AUTH_REQUIRED and
+            # blocks the entire push, so getting the account right
+            # is a hard prerequisite.
+            chosen = token_service.pick_valid_account(provider_id)
+            if chosen is None:
+                chosen = for_provider[0]
 
         # Read the token from the vault.
         token = token_service.get_access_token(

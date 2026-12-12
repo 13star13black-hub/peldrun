@@ -397,10 +397,25 @@ class ListRepositoriesTool(SourceControlTool):
                 },
             )
 
-        # Otherwise pick the first stored account deterministically.
-        # `list_stored` already sorts by (provider, base_url,
-        # account_id), so the first entry is stable across calls.
-        chosen = for_provider[0]
+        # Prefer the newest non-expired stored token. The naive
+        # `for_provider[0]` approach picks the alphabetically first
+        # account_id, which is often an OLD expired token left over
+        # from a previous authorization. That caused GitHub to
+        # reject every call with a 401 even though the user had
+        # just completed a fresh Device Flow.
+        #
+        # `pick_valid_account` filters by expiry and, among valid
+        # tokens, selects the one with the LATEST `expires_at`
+        # (which for device-flow tokens is also the most recently
+        # issued one).
+        chosen = token_service.pick_valid_account(provider)
+        if chosen is None:
+            # Defensive fallback: every stored token is expired AND
+            # `pick_valid_account` returned None (which should not
+            # happen here because `for_provider` is non-empty, but
+            # the guard keeps the code robust against a future
+            # contract change).
+            chosen = for_provider[0]
         return chosen.account_id, chosen.base_url
 
     # --- Serialization --------------------------------------------------

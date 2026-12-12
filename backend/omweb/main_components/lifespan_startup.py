@@ -561,4 +561,125 @@ async def execute_startup(app: FastAPI):
     except Exception as exc:
         logger.warning("Provider package registration failed on startup (non-fatal): %s", exc, exc_info=True)
 
+    # 5. Eagerly wire the Source Control auth service into the facade.
+    #
+    # Why this belongs in the lifespan and NOT only in the router:
+    #
+    #   The router resolves the auth service LAZILY, on the first
+    #   request that actually needs it (`/auth/settings`,
+    #   `/auth/status`, and the device-flow endpoints). The
+    #   `/providers` endpoint does NOT call the resolver; it reads
+    #   `facade._auth_service` directly inside `list_providers()`
+    #   to compute the `managed_ready` / `byoa_ready` flags.
+    #
+    #   Consequently, when an external caller (an agent, a CLI,
+    #   a script) hits `/providers` BEFORE any `/auth/*` request,
+    #   `_auth_service` is still None and the endpoint reports
+    #   `managed_ready=False` / `byoa_ready=False` for every
+    #   provider, even though the persisted settings say the
+    #   managed path is enabled.
+    #
+    #   The manual UI happens to work only because the
+    #   Integrations page calls `/auth/settings` first, which
+    #   triggers the lazy wiring as a side effect. That ordering
+    #   is an artefact of the current frontend flow, not a
+    #   guaranteed contract.
+    #
+    #   Wiring the service here establishes the invariant:
+    #
+    #       "By the time the first HTTP request is served,
+    #        facade._auth_service is already set."
+    #
+    #   The router's lazy path stays in place as a defensive
+    #   fallback for tests, alternate entrypoints, and any
+    #   deployment that does not run this lifespan. In the normal
+    #   case, the lazy path becomes a no-op because the eager
+    #   wiring already happened here.
+    try:
+        # Facade import — this module resolves cleanly under the
+        # `omweb.*` top-level package, which is how the router
+        # imports it too. The fallback keeps parity with the
+        # router's resilient-import pattern.
+        try:
+            from omweb.services.source_control_facade import (
+                get_source_control_facade,
+            )
+        except ImportError:
+            from backend.omweb.services.source_control_facade import (  # type: ignore[no-redef]
+                get_source_control_facade,
+            )
+
+        # Auth service import — MIRROR the router's try/except
+        # exactly. `source_control_auth_service.py` currently uses
+        # `from ...integrations.source_control...` (a three-dot
+        # relative import) at module scope. That only resolves when
+        # the module is loaded as `backend.omweb.services.
+        # source_control_auth_service` (so `...` -> `backend`).
+        # When loaded as `omweb.services.source_control_auth_service`
+        # the first import raises `attempted relative import beyond
+        # top-level package`.
+        #
+        # The router already handles this by falling back to the
+        # `backend.omweb.services...` path (see `_get_auth_service`
+        # in `omweb/routers/source_control.py`). If we do NOT mirror
+        # that fallback here, our eager wiring fails while the lazy
+        # router path keeps working — which is exactly the failure
+        # observed in the startup logs.
+        #
+        # TODO (future cleanup, out of scope for this fix):
+        # `source_control_auth_service.py` should be normalised to
+        # use absolute imports like every other module in the
+        # subsystem (`from integrations.source_control...` with a
+        # `backend.integrations...` fallback). Once that is done,
+        # both this fallback and the one in the router can be
+        # collapsed to a single import.
+        try:
+            from ..services.source_control_auth_service import (
+                get_default_auth_service,
+            )
+        except ImportError:
+            from backend.omweb.services.source_control_auth_service import (  # type: ignore[no-redef]
+                get_default_auth_service,
+            )
+
+        _sc_facade = get_source_control_facade()
+        _existing_auth_service = (
+            _sc_facade.get_auth_service()
+            if hasattr(_sc_facade, "get_auth_service")
+            else None
+        )
+
+        if _existing_auth_service is None:
+            _sc_auth_service = get_default_auth_service()
+            if hasattr(_sc_facade, "set_auth_service"):
+                _sc_facade.set_auth_service(_sc_auth_service)
+            # Keep the service's facade pointer in sync with the
+            # router's, in case the singleton was constructed
+            # against a different (older) facade instance. This
+            # mirrors the defensive assignment the router performs
+            # in `_get_auth_service()`.
+            try:
+                _sc_auth_service._facade = _sc_facade
+            except Exception:
+                pass
+            logger.info(
+                "Source Control auth service wired into the facade "
+                "on startup; /providers will report accurate "
+                "readiness flags without requiring a prior "
+                "/auth/* request."
+            )
+        else:
+            logger.debug(
+                "Source Control auth service was already wired into "
+                "the facade; startup wiring skipped."
+            )
+    except Exception as _sc_err:
+        logger.warning(
+            "Source Control auth service eager-wiring failed on "
+            "startup (non-fatal; the router will retry lazily on "
+            "the first /auth/* request): %s",
+            _sc_err,
+            exc_info=True,
+        )
+
     return _batch_scheduler

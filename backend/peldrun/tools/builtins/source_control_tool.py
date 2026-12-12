@@ -62,9 +62,11 @@ try:
         ValidationError,
     )
     from integrations.source_control.tools import (
+        CancelDeviceFlowTool,
         CreateBranchTool,
         CreateChangeRequestTool,
         CreateWorkspaceTool,
+        GetDeviceFlowStatusTool,
         GetOperationTool,
         GetRepositoryTool,
         InspectDiffTool,
@@ -76,6 +78,8 @@ try:
         ReadFileTool,
         RequestApprovalTool,
         RunChecksTool,
+        StartByoaConnectionTool,
+        StartDeviceFlowTool,
     )
     from integrations.source_control.tools.base import (
         SourceControlTool as IntegrationSourceControlTool,
@@ -95,9 +99,11 @@ except ImportError:  # repo layout: backend.integrations.*
         ValidationError,
     )
     from backend.integrations.source_control.tools import (
+        CancelDeviceFlowTool,
         CreateBranchTool,
         CreateChangeRequestTool,
         CreateWorkspaceTool,
+        GetDeviceFlowStatusTool,
         GetOperationTool,
         GetRepositoryTool,
         InspectDiffTool,
@@ -109,6 +115,8 @@ except ImportError:  # repo layout: backend.integrations.*
         ReadFileTool,
         RequestApprovalTool,
         RunChecksTool,
+        StartByoaConnectionTool,
+        StartDeviceFlowTool,
     )
     from backend.integrations.source_control.tools.base import (
         SourceControlTool as IntegrationSourceControlTool,
@@ -229,6 +237,49 @@ _ACTION_MAP: dict[str, tuple[type, frozenset[str]]] = {
         ListOperationsTool,
         frozenset({"operation_service", "audit_logger"}),
     ),
+    # Authentication actions.
+    #
+    # These four actions let the agent drive the connection flow
+    # itself instead of deferring entirely to the user. The
+    # correct action for a given situation is determined by the
+    # readiness flags reported by `list_providers`:
+    #
+    #   - `is_connected=True`          -> no auth action needed.
+    #   - `managed_ready=True`         -> start_device_flow.
+    #   - `byoa_ready=True` (and
+    #      managed_ready=False)        -> start_byoa_connection.
+    #   - both False                   -> ask the user to enable
+    #                                     auth in the UI.
+    #
+    # The dispatcher does NOT enforce a fixed order here: the
+    # agent is free to call `start_device_flow` even when BYOA is
+    # also ready. The `begin_managed` and `begin_connection` gates
+    # inside the auth service and facade enforce the actual
+    # settings; a disabled source raises a typed error the agent
+    # can react to.
+    #
+    # `auth_service` and `facade` are optional dependencies. When
+    # they are absent from `_tool_deps`, the sub-tool resolves the
+    # process-wide singleton lazily (see `_get_auth_service` and
+    # `_get_facade` in the respective tool modules). Passing them
+    # explicitly is useful for tests and for embedders that wire a
+    # custom service.
+    "start_device_flow": (
+        StartDeviceFlowTool,
+        frozenset({"auth_service", "audit_logger"}),
+    ),
+    "get_device_flow_status": (
+        GetDeviceFlowStatusTool,
+        frozenset({"auth_service", "audit_logger"}),
+    ),
+    "cancel_device_flow": (
+        CancelDeviceFlowTool,
+        frozenset({"auth_service", "audit_logger"}),
+    ),
+    "start_byoa_connection": (
+        StartByoaConnectionTool,
+        frozenset({"facade", "audit_logger"}),
+    ),
 }
 
 #: Aliases the model may emit; each maps to a canonical action name.
@@ -265,6 +316,30 @@ _ACTION_ALIASES: Mapping[str, str] = {
     "list_ops": "list_operations",
     "pending_operations": "list_operations",
     "list_approvals": "list_operations",
+    # Authentication aliases.
+    #
+    # The generic "connect" alias is DELIBERATELY absent. Calling
+    # it would require picking a default path (managed vs. BYOA),
+    # which the dispatcher cannot decide without the readiness
+    # flags. The error message from an unknown action lists every
+    # supported action, so a model that emits "connect" learns
+    # the canonical names on the next turn. That is preferable to
+    # silently choosing a path the user may not have enabled.
+    "begin_device_flow": "start_device_flow",
+    "device_flow": "start_device_flow",
+    "start_device_auth": "start_device_flow",
+    "start_managed_auth": "start_device_flow",
+    "poll_device_flow": "get_device_flow_status",
+    "device_flow_status": "get_device_flow_status",
+    "check_device_flow": "get_device_flow_status",
+    "device_status": "get_device_flow_status",
+    "cancel_device": "cancel_device_flow",
+    "abort_device_flow": "cancel_device_flow",
+    "byoa_connect": "start_byoa_connection",
+    "oauth_connect": "start_byoa_connection",
+    "start_oauth": "start_byoa_connection",
+    "connect_oauth": "start_byoa_connection",
+    "connect_byoa": "start_byoa_connection",
 }
 
 
@@ -286,7 +361,14 @@ class SourceControlArgs(BaseModel):
             "'create_branch', 'inspect_diff', 'run_checks', "
             "'request_approval', 'push_branch', "
             "'create_change_request', 'get_operation', "
-            "'list_operations'."
+            "'list_operations', 'start_device_flow', "
+            "'get_device_flow_status', 'cancel_device_flow', "
+            "'start_byoa_connection'. Use 'start_device_flow' when "
+            "'list_providers' reports 'managed_ready=true'; use "
+            "'start_byoa_connection' when 'byoa_ready=true' and "
+            "'managed_ready=false'; call 'get_device_flow_status' "
+            "to poll a managed session at the interval returned by "
+            "'start_device_flow'."
         ),
     )
     params: Optional[dict[str, Any]] = Field(

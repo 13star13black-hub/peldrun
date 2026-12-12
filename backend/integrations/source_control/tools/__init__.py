@@ -83,6 +83,25 @@ __all__ = [
     "RunChecksTool",
     "GetOperationTool",
     "ListOperationsTool",
+    # Authentication tools (Managed Device Flow + BYOA)
+    #
+    # These four tools let an agent drive the authentication flow
+    # itself instead of deferring entirely to the user:
+    #
+    #   - start_device_flow      : Managed GitHub App Device Flow.
+    #   - get_device_flow_status : Poll a Managed Device Flow session.
+    #   - cancel_device_flow     : Cancel a Managed Device Flow session.
+    #   - start_byoa_connection  : BYOA OAuth 2.0 PKCE flow (returns
+    #                              a browser URL the user must open).
+    #
+    # The agent SHOULD query `list_providers` first and choose the
+    # path according to the readiness flags (`managed_ready`,
+    # `byoa_ready`) and the existing connection state
+    # (`is_connected`).
+    "StartDeviceFlowTool",
+    "GetDeviceFlowStatusTool",
+    "CancelDeviceFlowTool",
+    "StartByoaConnectionTool",
 ]
 
 
@@ -371,6 +390,71 @@ def _build_list_operations() -> SourceControlTool:
     return ListOperationsTool()
 
 
+# ---------------------------------------------------------------------------
+# Authentication tool factories
+# ---------------------------------------------------------------------------
+#
+# The four authentication tools live in two modules:
+#
+#   - `device_flow`      : Managed GitHub App Device Flow
+#                          (start / status / cancel).
+#   - `byoa_connection`  : BYOA OAuth 2.0 PKCE (start).
+#
+# Factories are separate so that a missing auth module does not
+# break the import of the other tools. Each factory raises
+# `NotImplementedError` with a clear message when its module is
+# absent; `register_builtin_tools` treats that as a skip, not a
+# fatal error.
+
+
+def _build_start_device_flow() -> SourceControlTool:
+    try:
+        from .device_flow import (  # type: ignore[import-not-found]
+            StartDeviceFlowTool,
+        )
+    except ImportError as exc:
+        raise NotImplementedError(
+            "The 'start_device_flow' tool is not implemented yet."
+        ) from exc
+    return StartDeviceFlowTool()
+
+
+def _build_get_device_flow_status() -> SourceControlTool:
+    try:
+        from .device_flow import (  # type: ignore[import-not-found]
+            GetDeviceFlowStatusTool,
+        )
+    except ImportError as exc:
+        raise NotImplementedError(
+            "The 'get_device_flow_status' tool is not implemented yet."
+        ) from exc
+    return GetDeviceFlowStatusTool()
+
+
+def _build_cancel_device_flow() -> SourceControlTool:
+    try:
+        from .device_flow import (  # type: ignore[import-not-found]
+            CancelDeviceFlowTool,
+        )
+    except ImportError as exc:
+        raise NotImplementedError(
+            "The 'cancel_device_flow' tool is not implemented yet."
+        ) from exc
+    return CancelDeviceFlowTool()
+
+
+def _build_start_byoa_connection() -> SourceControlTool:
+    try:
+        from .byoa_connection import (  # type: ignore[import-not-found]
+            StartByoaConnectionTool,
+        )
+    except ImportError as exc:
+        raise NotImplementedError(
+            "The 'start_byoa_connection' tool is not implemented yet."
+        ) from exc
+    return StartByoaConnectionTool()
+
+
 #: Ordered mapping from canonical tool name to a zero-argument
 #: factory. The insertion order defines the registration order.
 _TOOL_FACTORIES: Dict[str, Callable[[], SourceControlTool]] = {
@@ -388,6 +472,16 @@ _TOOL_FACTORIES: Dict[str, Callable[[], SourceControlTool]] = {
     "source_control.create_change_request": _build_create_change_request,
     "source_control.get_operation": _build_get_operation,
     "source_control.list_operations": _build_list_operations,
+    # Authentication tools. The order (managed first, then BYOA)
+    # matches the agent's decision tree in the tool description:
+    # managed is preferred when both paths are ready, because it
+    # does not require the user to configure an OAuth App.
+    "source_control.start_device_flow": _build_start_device_flow,
+    "source_control.get_device_flow_status": (
+        _build_get_device_flow_status
+    ),
+    "source_control.cancel_device_flow": _build_cancel_device_flow,
+    "source_control.start_byoa_connection": _build_start_byoa_connection,
 }
 
 
@@ -431,6 +525,22 @@ _TOOL_CLASS_IMPORTS: Dict[str, tuple[str, str]] = {
     ),
     "GetOperationTool": (".get_operation", "GetOperationTool"),
     "ListOperationsTool": (".get_operation", "ListOperationsTool"),
+    # Authentication tools. Three live in `.device_flow`, one in
+    # `.byoa_connection`. Both modules are new as of this change;
+    # the lazy `__getattr__` below ensures a missing module yields
+    # a placeholder that raises a clear error only on
+    # instantiation, matching the pattern used by the rest of the
+    # package.
+    "StartDeviceFlowTool": (".device_flow", "StartDeviceFlowTool"),
+    "GetDeviceFlowStatusTool": (
+        ".device_flow",
+        "GetDeviceFlowStatusTool",
+    ),
+    "CancelDeviceFlowTool": (".device_flow", "CancelDeviceFlowTool"),
+    "StartByoaConnectionTool": (
+        ".byoa_connection",
+        "StartByoaConnectionTool",
+    ),
 }
 
 

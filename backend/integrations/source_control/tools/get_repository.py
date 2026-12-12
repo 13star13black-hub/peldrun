@@ -23,7 +23,11 @@ from typing import Any, Dict, Mapping, Optional
 
 from ..domain.enums import ProviderId
 from ..domain.models import RepositoryRef
-from ..errors import NotFoundError, to_source_control_error
+from ..errors import (
+    NotFoundError,
+    ValidationError,
+    to_source_control_error,
+)
 from ..registry import ProviderRegistry, get_default_registry
 from ..security.token_service import (
     TokenService,
@@ -345,7 +349,14 @@ class GetRepositoryTool(SourceControlTool):
                     f"'{provider.value}'."
                 ),
             )
-        chosen = for_provider[0]
+        # Prefer the newest non-expired stored token. See
+        # `list_repositories._resolve_account` for the full
+        # rationale; in short, `for_provider[0]` selects the
+        # alphabetically first account, which may be an expired
+        # token left over from a previous authorization.
+        chosen = token_service.pick_valid_account(provider)
+        if chosen is None:
+            chosen = for_provider[0]
         return chosen.account_id, chosen.base_url
 
     # --- Helpers --------------------------------------------------------

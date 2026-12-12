@@ -412,9 +412,32 @@ class SourceControlTool(ABC):
 
         The `data` mapping is redacted and truncated; `metadata` is
         redacted but not truncated (it is expected to be small).
+
+        Subclasses may declare a class-level frozenset
+        ``_redaction_exempt_keys`` of TOP-LEVEL keys that must be
+        passed through unchanged even when their names match a
+        redaction pattern. This exists for correlation identifiers
+        that are not secrets and must survive round-trips between
+        the caller and the backend (for example, the Device Flow
+        ``session_id``, which the caller has to send back to poll
+        the session — redacting it would make polling impossible).
+
+        The exemption is strictly top-level: a nested value whose
+        KEY matches a sensitive pattern is still redacted, because
+        the exemption is meant for the tool's own well-known
+        correlation fields, not for wrapping arbitrary payloads.
         """
-        safe_data = _redact_data(result.data) if result.data else None
-        safe_metadata = _redact_data(result.metadata) if result.metadata else {}
+        exempt = getattr(self, "_redaction_exempt_keys", frozenset())
+        safe_data = (
+            _redact_data(result.data, exempt_keys=exempt)
+            if result.data
+            else None
+        )
+        safe_metadata = (
+            _redact_data(result.metadata, exempt_keys=exempt)
+            if result.metadata
+            else {}
+        )
 
         if safe_data is not None:
             safe_data = _truncate_mapping(safe_data)
@@ -480,20 +503,47 @@ class SourceControlTool(ABC):
 # ---------------------------------------------------------------------------
 
 
-def _redact_data(value: Any) -> Any:
+def _redact_data(
+    value: Any,
+    *,
+    exempt_keys: frozenset[str] = frozenset(),
+    _top_level: bool = True,
+) -> Any:
     """
     Recursively redact a JSON-like value.
 
     Mappings are passed through `redact_mapping`; strings are passed
     through `redact_text`; sequences are recursed; scalars are
     returned unchanged.
+
+    ``exempt_keys`` names TOP-LEVEL keys whose values must be
+    returned unchanged even if their names match a redaction
+    pattern. The exemption applies only at the outermost level
+    (``_top_level=True``); a nested mapping with the same key is
+    redacted normally. This is intentional: the exemption is meant
+    for the tool's own correlation identifiers, not for shielding
+    arbitrary payloads.
+
+    The function preserves the original (post-redaction) value's
+    identity semantics: exempt values are returned as-is, and the
+    remaining values are still redacted via the standard helpers.
     """
     if isinstance(value, Mapping):
-        return redact_mapping(value)
+        redacted = dict(redact_mapping(value))
+        if _top_level and exempt_keys:
+            for key in exempt_keys:
+                if key in value:
+                    # Preserve the original value (the one supplied
+                    # by the tool) rather than the redacted copy.
+                    redacted[key] = value[key]
+        return redacted
     if isinstance(value, str):
         return redact_text(value)
     if isinstance(value, (list, tuple)):
-        return [_redact_data(item) for item in value]
+        return [
+            _redact_data(item, exempt_keys=exempt_keys, _top_level=False)
+            for item in value
+        ]
     return value
 
 

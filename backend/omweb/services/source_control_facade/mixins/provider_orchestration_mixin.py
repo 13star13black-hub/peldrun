@@ -103,6 +103,107 @@ class ProviderOrchestrationMixin:
                         pid_str,
                         type(exc).__name__,
                     )
+            else:
+                # Defensive fallback: the auth service is not wired
+                # onto this facade instance. Three scenarios reach
+                # this branch:
+                #
+                #   1. The facade was constructed directly (e.g. in
+                #      tests) and `set_auth_service(...)` was never
+                #      called.
+                #   2. The application entrypoint bypasses the
+                #      eager-wiring done in
+                #      `omweb.main_components.lifespan_startup`
+                #      (e.g. a CLI tool or a script that imports
+                #      the facade without running FastAPI startup).
+                #   3. `set_auth_service(...)` raised during startup
+                #      and the failure was logged as non-fatal.
+                #
+                # In all three cases, the router's lazy
+                # `_get_auth_service` would eventually wire the
+                # service on the first `/auth/*` request — but
+                # `GET /providers` may legitimately be the very
+                # first request a caller (typically an agent)
+                # issues. Without this fallback, such a caller
+                # would observe `managed_ready=False` and
+                # `byoa_ready=False` even when the persisted
+                # settings say otherwise, and would silently
+                # abandon the managed Device Flow.
+                #
+                # The fallback reads the SAME settings store the
+                # auth service would read (via the process-wide
+                # `get_default_auth_settings_store()` singleton),
+                # so both code paths agree on the result. It
+                # reproduces `is_managed_ready` / `is_byoa_ready`
+                # from `SourceControlAuthService` WITHOUT
+                # instantiating the full service: constructing the
+                # service requires a facade reference and a token
+                # service, and would re-enter the eager-wiring path
+                # this branch is defending against.
+                #
+                # Import-path note: `source_control_auth_settings`
+                # (like `source_control_auth_service`) uses
+                # `from ...integrations...` internally, so it only
+                # imports cleanly under the `backend.omweb.services`
+                # top-level package. The router already handles this
+                # via a `try ..services.. except backend.omweb.
+                # services..` fallback; we mirror that exact pattern
+                # so this fallback works whether the mixin itself
+                # was loaded via the `omweb.*` or `backend.omweb.*`
+                # path.
+                try:
+                    try:
+                        from ...source_control_auth_settings import (
+                            get_default_auth_settings_store,
+                        )
+                    except ImportError:
+                        from backend.omweb.services.source_control_auth_settings import (  # type: ignore[no-redef]
+                            get_default_auth_settings_store,
+                        )
+
+                    _fallback_settings = (
+                        get_default_auth_settings_store().get()
+                    )
+                    _fallback_pid = ProviderId(pid_str)
+
+                    # `is_source_enabled` accepts a string source
+                    # tag; `begin_connection` in this same mixin
+                    # already relies on that contract (it passes
+                    # "byoa"), so we stay consistent with it.
+                    managed_ready = bool(
+                        _fallback_settings.is_source_enabled(
+                            _fallback_pid, "managed"
+                        )
+                    )
+                    byoa_ready = bool(
+                        _fallback_settings.is_source_enabled(
+                            _fallback_pid, "byoa"
+                        )
+                    )
+
+                    # BYOA additionally requires the provider's
+                    # OAuth App credentials to be present on disk.
+                    # `SourceControlAuthService.is_byoa_ready`
+                    # checks this via
+                    # `facade._is_provider_configured(...)`; we
+                    # reproduce the same check here so the two
+                    # paths stay in lockstep.
+                    if byoa_ready:
+                        try:
+                            byoa_ready = bool(
+                                self._is_provider_configured(pid_str)
+                            )
+                        except Exception:  # noqa: BLE001
+                            byoa_ready = False
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "list_providers: auth service not wired "
+                        "and settings fallback failed for '%s': %s",
+                        pid_str,
+                        type(exc).__name__,
+                    )
+                    managed_ready = False
+                    byoa_ready = False
 
             manifest = getattr(adapter, "manifest", None)
             web_url = (

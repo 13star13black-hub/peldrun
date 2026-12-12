@@ -2,10 +2,10 @@
   "id": "source_control",
   "name": "Source Control",
   "display_name": "Source Control",
-  "description": "CRITICAL RULE: Do NOT use `http_fetch` to read files from GitHub URLs. `http_fetch` returns raw HTML, not the file content, and it does not create a local copy you can edit. Do NOT use `bash` to edit files either — on Windows, `bash` cannot run `mkdir -p`, `&&`, or `touch`, and it cannot see files that are not in the current working directory. The ONLY way to edit a file is: create_workspace → str_replace_editor → request_approval → push_branch. Unified interface for interacting with Git repositories. WORKFLOW: (1) Optional discovery: list_providers, list_repositories, get_repository, list_branches. (2) create_workspace(repository_id='owner/repo') → returns workspace_id and workspace_path. You MUST call this BEFORE any str_replace_editor call. (3) Edit files inside workspace_path with the file-edit tool. (4) request_approval(workspace_id=..., operation='push_branch', target_branch='<feature-branch>') → returns operation_id + approval_id. STOP HERE and include BOTH IDs in your final message; the user must approve in the UI. (5) In a subsequent turn, if you do not remember the IDs: call get_operation(operation_id) to verify the current status, or list_operations(status='approved') to find the pending approvals. Then push_branch(operation_id=..., approval_id=...). (6) Then request_approval(workspace_id=..., operation='create_change_request', source_branch='<the branch you pushed>', target_branch='main') → returns NEW operation_id + approval_id. STOP HERE and include both IDs in your final message; the user must approve again. (7) In a subsequent turn: create_change_request(operation_id=..., approval_id=..., title=...). AUTH AND RETRY POLICY (MANDATORY): If any source_control action returns AUTH_REQUIRED, PERMISSION_DENIED, or CONFLICT, you MUST stop immediately and use ask_human exactly ONCE to tell the user what happened. Do NOT retry the same action. Do NOT try a different action to work around it. Do NOT ask for a personal access token — PELDRUN uses OAuth. Example ask_human message: 'The GitHub token has expired (AUTH_REQUIRED). Please go to the Integrations & Providers page, click Disconnect on GitHub, then click Connect to obtain a fresh token. Then tell me to continue.' After the user responds, wait for their instruction before retrying. IMPORTANT: A push approval cannot be reused to open a PR — each side effect needs its own approval. get_operation and list_operations are read-only: they never consume a ticket or change the status. Do NOT use http_fetch or bash for Git operations. Do NOT push or open PRs without a valid approval_id.",
+  "description": "CRITICAL RULE: Do NOT use `http_fetch` to read files from GitHub URLs. `http_fetch` returns raw HTML, not the file content, and it does not create a local copy you can edit. Do NOT use `bash` to edit files either — on Windows, `bash` cannot run `mkdir -p`, `&&`, or `touch`, and it cannot see files that are not in the current working directory. The ONLY way to edit a file is: create_workspace → str_replace_editor → request_approval → push_branch. Unified interface for interacting with Git repositories. AUTH PRE-FLIGHT (ALWAYS DO THIS BEFORE ANY WORKFLOW): call list_providers. For the provider you plan to use, examine three fields: is_connected, managed_ready, byoa_ready. Decision tree: (a) If is_connected=true → the connection is ready; proceed directly to WORKFLOW below. (b) Else if managed_ready=true → call start_device_flow(provider='github'). It returns {session_id, user_code, verification_uri, expires_in_seconds, interval_seconds, status}. Display the user_code and verification_uri to the user with a clear instruction, e.g.: 'Open https://github.com/login/device and enter code ABCD-1234.' Then poll get_device_flow_status(session_id=..., provider='github') every interval_seconds seconds until status becomes one of: completed, error, expired, cancelled. On 'completed', proceed to WORKFLOW. On 'error'/'expired'/'cancelled', use ask_human ONCE to explain the failure and wait. (c) Else if managed_ready=false AND byoa_ready=true → call start_byoa_connection(provider='github'). It returns {authorization_url, state, expires_in_seconds, redirect_uri}. Display authorization_url to the user with a clear instruction, e.g.: 'Open this URL in your browser and authorize PELDRUN on GitHub.' Then poll list_providers() every 5 seconds (up to expires_in_seconds) until is_connected=true for that provider. On success, proceed to WORKFLOW. On timeout, use ask_human ONCE. (d) Else (managed_ready=false AND byoa_ready=false) → use ask_human ONCE to instruct the user: 'Open the Integrations & Providers page, enable Source Control authentication, and configure either the managed GitHub App or your own OAuth App. Then tell me to continue.' Do NOT ask for a personal access token — PELDRUN uses OAuth only. Do NOT try to work around a missing connection by using http_fetch or bash for Git operations. WORKFLOW (after auth is ready): (1) Optional discovery: list_repositories, get_repository, list_branches. (2) create_workspace(repository_id='owner/repo') → returns workspace_id and workspace_path. You MUST call this BEFORE any str_replace_editor call. (3) Edit files inside workspace_path with the file-edit tool. (4) request_approval(workspace_id=..., operation='push_branch', target_branch='<feature-branch>') → returns operation_id + approval_id. STOP HERE and include BOTH IDs in your final message; the user must approve in the UI. (5) In a subsequent turn, if you do not remember the IDs: call get_operation(operation_id) to verify the current status, or list_operations(status='approved') to find the pending approvals. Then push_branch(operation_id=..., approval_id=...). (6) Then request_approval(workspace_id=..., operation='create_change_request', source_branch='<the branch you pushed>', target_branch='main') → returns NEW operation_id + approval_id. STOP HERE and include both IDs in your final message; the user must approve again. (7) In a subsequent turn: create_change_request(operation_id=..., approval_id=..., title=...). WRITE APPROVAL POLICY (MANDATORY): Each remote side effect needs its own approval — a push approval CANNOT be reused to open a PR. get_operation and list_operations are read-only: they never consume a ticket or change the status. Do NOT push or open PRs without a valid approval_id. AUTH RETRY POLICY (fallback only): If, after the AUTH PRE-FLIGHT, a workflow action (create_workspace, push_branch, etc.) still returns AUTH_REQUIRED because the token expired mid-run, use ask_human ONCE to instruct the user to re-authorize. Do NOT loop. Do NOT retry the same action repeatedly.",
   "category": "system",
   "subcategory": "version-control",
-  "tags": ["git", "github", "gitlab", "bitbucket", "vcs", "source-control", "pull-request", "oauth"],
+  "tags": ["git", "github", "gitlab", "bitbucket", "vcs", "source-control", "pull-request", "oauth", "device-flow"],
   "capabilities": ["external_network", "stateful", "write_side_effects", "requires_approval"],
   "safety_level": "dangerous",
   "is_builtin": true,
@@ -23,14 +23,14 @@
   "license": "proprietary",
   "license_url": "https://peldrun.ai/license",
 
-  "version": "1.0.0",
+  "version": "1.1.0",
   "release_date": "2025-01-15",
   "stability": "stable",
   "min_app_version": "2.4.0",
   "changelog_url": "https://peldrun.ai/tools/source_control/changelog",
 
-  "short_description": "Unified Git interface with mandatory approval gates for pushes and change requests.",
-  "store_description": "Unified source-control interface for Git repositories across GitHub, GitLab, and Bitbucket. Provides discovery, workspace creation, diff inspection, pre-registered checks, and an approval-gated workflow that requires explicit user consent before any remote side effect (push_branch or create_change_request) is executed. Uses OAuth-based authentication and enforces a one-ticket-per-side-effect policy.",
+  "short_description": "Unified Git interface with built-in OAuth connection management and mandatory approval gates for pushes and change requests.",
+  "store_description": "Unified source-control interface for Git repositories across GitHub, GitLab, and Bitbucket. Provides discovery, workspace creation, diff inspection, pre-registered checks, and an approval-gated workflow that requires explicit user consent before any remote side effect (push_branch or create_change_request). Includes built-in connection management: the agent can drive Managed GitHub App Device Flow or BYOA OAuth 2.0 PKCE itself, choosing the path according to the readiness flags reported by list_providers. Uses OAuth-based authentication and enforces a one-ticket-per-side-effect policy.",
   "homepage": "https://peldrun.ai/tools/source_control",
   "docs_url": "https://docs.peldrun.ai/tools/source_control",
   "demo_url": null,
@@ -42,7 +42,7 @@
   "i18n": {
     "ar": {
       "display_name": "Source Control",
-      "short_description": "Unified Git interface with mandatory approval gates for pushes and change requests."
+      "short_description": "Unified Git interface with built-in OAuth connection management and mandatory approval gates for pushes and change requests."
     }
   },
 
@@ -57,7 +57,7 @@
     "required": []
   },
 
-  "permissions": ["network:outbound", "vcs:read", "vcs:write", "vcs:create_pr"],
+  "permissions": ["network:outbound", "vcs:read", "vcs:write", "vcs:create_pr", "vcs:authenticate"],
   "network_access": true,
   "requires_api_key": false,
   "requires_oauth": true,
@@ -77,6 +77,22 @@
   "dependencies": [],
 
   "examples": [
+    {
+      "input": { "action": "list_providers" },
+      "output_preview": "{ count: 1, providers: [{ id: 'github', is_connected: false, managed_ready: true, byoa_ready: false, ... }] }"
+    },
+    {
+      "input": { "action": "start_device_flow", "provider": "github" },
+      "output_preview": "{ session_id: '...', user_code: 'ABCD-1234', verification_uri: 'https://github.com/login/device', interval_seconds: 5, status: 'pending' }"
+    },
+    {
+      "input": { "action": "get_device_flow_status", "provider": "github", "session_id": "..." },
+      "output_preview": "{ status: 'completed', account: { username: 'mtaman', account_id: '64714190' } }"
+    },
+    {
+      "input": { "action": "start_byoa_connection", "provider": "github" },
+      "output_preview": "{ authorization_url: 'https://github.com/login/oauth/authorize?...', state: '...', expires_in_seconds: 599 }"
+    },
     {
       "input": { "action": "create_workspace", "repository_id": "mtaman/mtaman" },
       "output_preview": "{ workspace_id: 'ws_a1b2c3', workspace_path: 'C:/.../files' }"
@@ -98,7 +114,7 @@
       "output_preview": "{ number_or_iid: '42', web_url: 'https://github.com/mtaman/mtaman/pull/42' }"
     }
   ],
-  "usage_notes": "Follow the documented workflow: create_workspace before any file edit, request_approval before each remote side effect, and never reuse an approval ticket across different operations. On AUTH_REQUIRED / PERMISSION_DENIED / CONFLICT, stop immediately and call ask_human exactly once.",
+  "usage_notes": "START with AUTH PRE-FLIGHT: call list_providers and pick the connection path according to is_connected / managed_ready / byoa_ready. Use start_device_flow for the managed Device Flow (poll get_device_flow_status at interval_seconds). Use start_byoa_connection for BYOA OAuth (display the authorization_url, then poll list_providers until is_connected). If both readiness flags are false, use ask_human ONCE to send the user to Integrations. After auth is ready, follow the WORKFLOW: create_workspace before any file edit, request_approval before each remote side effect, and never reuse an approval ticket across different operations. On AUTH_REQUIRED mid-workflow (token expired), use ask_human ONCE and stop.",
 
   "deprecated": false,
   "deprecation_message": null,
@@ -124,9 +140,13 @@
           "push_branch",
           "create_change_request",
           "get_operation",
-          "list_operations"
+          "list_operations",
+          "start_device_flow",
+          "get_device_flow_status",
+          "cancel_device_flow",
+          "start_byoa_connection"
         ],
-        "description": "The source-control action to execute. See the tool description for the full workflow."
+        "description": "The source-control action to execute. START with 'list_providers' to determine the correct connection path (managed_ready vs byoa_ready vs is_connected). See the tool description for the full AUTH PRE-FLIGHT decision tree and the WORKFLOW."
       },
       "params": {
         "type": "object",
@@ -140,11 +160,28 @@
       "provider": {
         "type": "string",
         "enum": ["github", "gitlab", "bitbucket"],
-        "description": "Provider to use. Defaults to 'github'."
+        "description": "Provider to use. Defaults to 'github'. Also required for the authentication actions (start_device_flow, get_device_flow_status, cancel_device_flow, start_byoa_connection); pass 'github' unless instructed otherwise."
       },
       "account_id": {
         "type": "string",
         "description": "Optional stable account ID. When omitted, the first stored account for the provider is used."
+      },
+      "session_id": {
+        "type": "string",
+        "description": "The Device Flow session ID returned by 'start_device_flow'. Required for 'get_device_flow_status' and 'cancel_device_flow'."
+      },
+      "redirect_uri": {
+        "type": "string",
+        "description": "The OAuth redirect URI for 'start_byoa_connection'. MUST match the value registered in the provider's OAuth App EXACTLY. When omitted, the URI is derived from `PELDRUN_BACKEND_BASE_URL` (default http://127.0.0.1:8088)."
+      },
+      "origin": {
+        "type": "string",
+        "description": "Alternative to `redirect_uri` for 'start_byoa_connection': the base origin of the running backend (e.g. 'http://127.0.0.1:8088'). The standard callback path is appended automatically."
+      },
+      "scopes": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "Optional OAuth scopes for 'start_byoa_connection'. When omitted, the provider adapter's default scopes are requested."
       },
       "file_path": {
         "type": "string",
