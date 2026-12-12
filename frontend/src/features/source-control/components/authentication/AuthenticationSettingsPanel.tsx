@@ -66,7 +66,7 @@ export function AuthenticationSettingsPanel({
   if (!status) {
     if (error) {
       return (
-        <div className="rounded-lg border border-red-200 bg-red-50 p-4">
+        <div className="rounded-md border border-red-200 bg-red-50 p-4">
           <p className="text-sm font-medium text-red-800">
             Could not load authentication settings.
           </p>
@@ -172,7 +172,7 @@ export function AuthenticationSettingsPanel({
         </div>
       )}
 
-      <div className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
+      <div className="rounded-md border border-gray-200 bg-gigbg p-4 shadow-sm">
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
             <h3 className="text-base font-semibold text-gray-900">
@@ -230,7 +230,7 @@ export function AuthenticationSettingsPanel({
                 key={`managed-${provider.provider_id}`}
                 className="space-y-3"
               >
-                <div className="flex items-center justify-between rounded-lg border border-gray-200 bg-white px-4 py-3 shadow-sm">
+                <div className="flex items-center justify-between rounded-md border border-gray-200 bg-white px-4 py-3 shadow-md">
                   <div className="min-w-0">
                     <span className="text-sm font-medium text-gray-900">
                       Managed GitHub App
@@ -347,9 +347,9 @@ export function AuthenticationSettingsPanel({
 function LoadingSkeleton() {
   return (
     <div className="space-y-4">
-      <div className="h-20 animate-pulse rounded-lg border border-gray-200 bg-gray-100" />
-      <div className="h-32 animate-pulse rounded-lg border border-gray-200 bg-gray-100" />
-      <div className="h-40 animate-pulse rounded-lg border border-gray-200 bg-gray-100" />
+      <div className="h-20 animate-pulse rounded-md border border-gray-200 bg-gray-100" />
+      <div className="h-32 animate-pulse rounded-md border border-gray-200 bg-gray-100" />
+      <div className="h-40 animate-pulse rounded-md border border-gray-200 bg-gray-100" />
     </div>
   );
 }

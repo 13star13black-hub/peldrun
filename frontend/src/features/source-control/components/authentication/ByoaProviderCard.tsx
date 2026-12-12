@@ -101,12 +101,12 @@ export function ByoaProviderCard({
   return (
     <div className="flex flex-col rounded-lg border border-gray-200 bg-white shadow-sm">
       {/* Header */}
-      <div className="flex items-start justify-between gap-3 border-b border-gray-100 p-4">
+      <div className="flex items-start justify-between gap-3 bg-muted border-b border-gray-100 p-4">
         <div className="min-w-0">
-          <h3 className="text-base font-semibold text-gray-900">
+          <h3 className="text-base font-semibold text-black">
             Bring Your Own App (BYOA)
           </h3>
-          <p className="mt-1 text-xs text-gray-500">
+          <p className="mt-1 text-xxs text-gray-500">
             Use your own OAuth App credentials for advanced
             configurations. Disabled by default.
           </p>

@@ -918,6 +918,156 @@ async def cancel_device_flow(
 
 
 # ---------------------------------------------------------------------------
+# 1c. Stored OAuth tokens (list + revoke)
+# ---------------------------------------------------------------------------
+#
+# These two endpoints expose the token vault contents to the
+# Frontend so the user can audit and clean up stale tokens.
+#
+# Why this surface exists:
+#
+#   The token service keeps ONE entry per distinct
+#   (provider, account_id, base_url) triple. Re-authenticating
+#   with a different account — or with the same account after
+#   revoking on GitHub's side — creates a NEW entry without
+#   removing the old one. The result is a mixture of valid and
+#   expired tokens for the same provider.
+#
+#   The backend already has `pick_valid_account` (see
+#   `token_service.py`) to select the correct one at request
+#   time, so the API always uses the right token. But the user
+#   has no way to see or clean up the stale entries. These
+#   endpoints fill that gap.
+#
+# Security model:
+#
+#   - The list endpoint NEVER returns the token value or the
+#     refresh token. Only identity (provider, account_id,
+#     base_url), expiry, and boolean flags are exposed.
+#   - The delete endpoint removes exactly one identity. It
+#     does NOT perform provider-side revocation (GitHub does
+#     not offer a reliable unapproved-token revoke endpoint
+#     for device flow); the token simply expires on its own
+#     after the TTL. Local removal is sufficient because the
+#     token can no longer be retrieved by any caller.
+#   - Both endpoints require the same authentication the rest
+#     of the router requires; local-first deployment is
+#     assumed (see the module docstring).
+
+
+@router.get("/auth/tokens")
+async def list_stored_tokens() -> list:
+    """List stored OAuth tokens with expiry info (no token values).
+
+    Returns a list of ``StoredToken`` dicts. Each dict carries:
+
+        - ``provider``: provider identifier (e.g. ``"github"``)
+        - ``account_id``: the account's stable ID
+        - ``base_url``: the API base URL the token was issued for
+        - ``expires_at``: ISO-8601 timestamp, or ``None``
+        - ``is_expired``: True when ``expires_at`` is in the past
+        - ``has_refresh_token``: True when a refresh token exists
+
+    The list is sorted by ``(provider, base_url, account_id)`` so
+    the UI can render it deterministically.
+    """
+    # Local imports keep the router's top-level import surface
+    # unchanged and preserve the try/except pattern used elsewhere
+    # in this module (see the resilient imports at the top).
+    from datetime import datetime, timezone
+
+    try:
+        from ...integrations.source_control.security.token_service import (
+            get_default_token_service,
+        )
+    except (ImportError, ValueError):
+        from backend.integrations.source_control.security.token_service import (
+            get_default_token_service,
+        )
+
+    ts = get_default_token_service()
+    now = datetime.now(timezone.utc)
+
+    results: list = []
+    for entry in ts.list_stored():
+        expires = entry.expires_at
+        is_expired = False
+        if expires is not None:
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=timezone.utc)
+            is_expired = expires <= now
+
+        provider_value = (
+            entry.provider.value
+            if hasattr(entry.provider, "value")
+            else str(entry.provider)
+        )
+        results.append(
+            {
+                "provider": provider_value,
+                "account_id": entry.account_id,
+                "base_url": entry.base_url,
+                "expires_at": (
+                    expires.isoformat() if expires is not None else None
+                ),
+                "is_expired": is_expired,
+                "has_refresh_token": bool(
+                    getattr(entry, "has_refresh_token", False)
+                ),
+            }
+        )
+
+    return results
+
+
+@router.delete("/auth/tokens/{provider}/{account_id}")
+async def delete_stored_token(
+    provider: str,
+    account_id: str,
+    base_url: str = Query(
+        ...,
+        description=(
+            "The base URL the token was issued for. MUST match "
+            "the value returned by GET /auth/tokens exactly; a "
+            "mismatch silently no-ops (see the vault key format "
+            "in token_service.py)."
+        ),
+    ),
+) -> dict:
+    """Delete one stored OAuth token identity from the vault.
+
+    The token value is NOT returned; the response carries only a
+    success flag. Idempotent: deleting an already-absent token
+    returns success (the vault's ``delete`` is a no-op for a
+    missing key).
+    """
+    try:
+        from ...integrations.source_control.security.token_service import (
+            get_default_token_service,
+        )
+        from ...integrations.source_control.domain.enums import ProviderId
+    except (ImportError, ValueError):
+        from backend.integrations.source_control.security.token_service import (
+            get_default_token_service,
+        )
+        from backend.integrations.source_control.domain.enums import (
+            ProviderId,
+        )
+
+    try:
+        pid = ProviderId(provider.strip().lower())
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown provider: {provider!r}",
+        )
+
+    ts = get_default_token_service()
+    ts.revoke(pid, account_id, base_url)
+    return {"success": True}
+
+
+# ---------------------------------------------------------------------------
 # 2. Repositories, Branches & Remote Inspection
 # ---------------------------------------------------------------------------
 
