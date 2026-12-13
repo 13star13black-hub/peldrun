@@ -212,8 +212,46 @@ class MemoryScopePolicy:
         project_id: Optional[str],
         chat_opt_out_personal: bool,
     ) -> WriteDecision:
-        """The 5-gate check for PERSONAL scope."""
+        """The 5-gate check for PERSONAL scope.
 
+        Gate 0 (new): inside a project, NEVER auto-promote.
+        --------------------------------------------------
+        A project is an ISOLATION boundary. Whatever the LLM
+        classifies as "about the user" while the conversation
+        happens inside a project is PROJECT-SPECIFIC context --
+        a fact learned in project A must not surface in project
+        B just because the extractor happened to tag it as
+        PERSONAL.
+
+        The right fix therefore sits ABOVE the
+        ``allow_auto_personal_memory`` flag, not inside it. That
+        flag remains the operator-facing switch for the
+        STANDALONE-CHAT case (where cross-project promotion is
+        exactly what the user wants), and stays at its
+        permissive default. The check below enforces the
+        project boundary unconditionally.
+
+        Consequence: with this gate in place, the single-user
+        default is:
+          * ``allow_auto_personal_memory = True``       (default)
+          * standalone chat -> auto-promote works
+          * project chat    -> NEVER auto-promotes
+        """
+
+        # ---- Gate 0: project isolation ------------------------
+        # Detect "inside a real project" via ``normalize_project_id``
+        # semantics: ``None``, empty string, and the legacy
+        # ``"default_project"`` sentinel all mean "no real project".
+        # Only a real project id triggers the isolation gate.
+        if project_id is not None:
+            normalized_pid = project_id.strip()
+            if normalized_pid and normalized_pid != _DEFAULT_PROJECT_SENTINEL:
+                return self._fallback_to_context(
+                    chat_id, project_id,
+                    reason="project_context_never_auto_personal",
+                )
+
+        # ---- Gate 1: operator-level permission -----------------
         if not self._settings.allow_auto_personal_memory:
             return self._fallback_to_context(
                 chat_id, project_id,

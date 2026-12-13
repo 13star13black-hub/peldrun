@@ -146,6 +146,21 @@ export function UserMessageBubble({
   const availableScopes = useMemo<ScopeOption[]>(() => {
     const opts: ScopeOption[] = [];
     if (projectId) {
+      // Inside a project: ONLY the project scope is offered.
+      // Personal (user:default) is deliberately excluded to
+      // preserve the "isolated inside projects" contract that
+      // `user_scope_in_projects='isolated'` enforces on the
+      // READ side. Without this gate, a manual "Save to
+      // Personal" click would write a memory that the current
+      // project can never retrieve -- silently useless -- AND
+      // would surface in /memory/browse > Personal as a
+      // cross-project leakage the user explicitly wanted to
+      // prevent.
+      //
+      // Users who NEED to save a personal fact can still do
+      // it from a standalone chat (see the `else if` branch)
+      // or from /memory/browse with Personal selected in the
+      // sidebar. Both are unambiguous and outside a project.
       opts.push({
         scope_type: MemoryScope.PROJECT,
         scope_id: projectId,
@@ -153,19 +168,18 @@ export function UserMessageBubble({
         description_key: 'entry.create.scope.this_project_description',
       });
     } else if (chatId) {
+      // Standalone chat: both chat and user scopes are
+      // offered. This mirrors the read-side contract --
+      // `resolve_scope_refs(chat_id=..., project_id=None)`
+      // returns `[user:default, chat:<id>]`, so a memory in
+      // EITHER scope will be visible from this chat's next
+      // turn.
       opts.push({
         scope_type: MemoryScope.CHAT,
         scope_id: chatId,
         label_key: 'entry.create.scope.this_chat',
         description_key: 'entry.create.scope.this_chat_description',
       });
-    }
-    // Personal is only offered when a context scope exists.
-    // Without one the save button is hidden entirely (see the
-    // `defaultScope && ...` guard below), so this branch is
-    // unreachable in practice -- it is here so the array is
-    // always homogeneous.
-    if (opts.length > 0) {
       opts.push({
         scope_type: MemoryScope.USER,
         scope_id: 'default',

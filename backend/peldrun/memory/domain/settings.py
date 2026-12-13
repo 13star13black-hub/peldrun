@@ -539,9 +539,24 @@ class MemoryAISettings(BaseModel):
             "Allow the extraction pipeline to write PERSONAL "
             "memories to user:default scope when the LLM "
             "classifies a candidate as personal AND the "
-            "confidence threshold is met. When False, personal "
-            "candidates fall back to context scope (chat or "
-            "project). See MemoryScopePolicy._personal_decision."
+            "confidence threshold is met. "
+            "SCOPE-AWARE -- this flag is ONLY consulted in "
+            "STANDALONE chats (chat_id set, project_id is "
+            "None). Inside a project (project_id is a real "
+            "project, not the legacy 'default_project' "
+            "sentinel), personal candidates are ALWAYS kept in "
+            "the project scope; they are never auto-promoted "
+            "to user:default, regardless of this flag. The "
+            "rationale: a project is an ISOLATION boundary -- "
+            "a fact learned inside a project is project-"
+            "specific until the operator explicitly promotes "
+            "it (via /promote, or via Save-to-memory in a "
+            "standalone chat). The project-scope check lives "
+            "in MemoryScopePolicy._personal_decision 'Gate 0'. "
+            "Explicit user actions (the memory_save tool "
+            "invoked with scope_type='user', the 'Save to "
+            "memory' button, the /promote endpoint) remain "
+            "available and unaffected by this setting."
         ),
     )
     personal_confidence_threshold: float = Field(
@@ -1456,16 +1471,17 @@ class MemorySettings(BaseModel):
 
     # ------------------------- project isolation (G2) -----------------------
     user_scope_in_projects: Literal["inherit", "isolated"] = Field(
-        default="inherit",
+        default="isolated",
         description=(
             "Controls whether user-scope memories are included when "
             "retrieving inside a project context. "
-            "'inherit' (default): user-scope memories are always included "
-            "alongside project-scope memories (the standard behavior). "
-            "'isolated': user-scope memories are EXCLUDED from project "
-            "retrieval -- the project sees only its own memories. Use "
-            "this for sensitive projects where user preferences or "
-            "cross-project facts must not leak into the project context. "
+            "'isolated' (default): user-scope memories are EXCLUDED from "
+            "project retrieval -- the project sees only its own memories. "
+            "This is the safe default for single-user local deployments, "
+            "where cross-project leakage of personal facts is undesirable. "
+            "'inherit': user-scope memories are included alongside "
+            "project-scope memories (the legacy behavior, useful for "
+            "sensitive-but-shared setups). "
             "This setting is consulted by MemoryService.retrieve() and "
             "can be overridden per-project via project_overrides."
         ),

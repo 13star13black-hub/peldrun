@@ -580,16 +580,72 @@ export default function MemoryBrowsePage() {
         | undefined;
       const list = raw?.chats ?? [];
       const out: Array<MemoryScopeRef & { title: string }> = [];
+
+      // Belt-and-suspenders project filter.
+      //
+      // The previous version only checked `chat.project_id` and
+      // trusted it to be set on project chats. In practice the
+      // backend's `/api/chats` response includes some rows where:
+      //
+      //   * `project_id` is missing entirely (older sessions
+      //     written before the field was introduced, or rows
+      //     migrated from the legacy layout), OR
+      //   * `id` itself is a project id (`proj_*`) that leaked
+      //     into the chats list during a past migration.
+      //
+      // Result: a project named `proj_a22a750c` appeared under
+      // "Sessions", which is wrong -- Sessions is the STANDALONE
+      // (no-project) section. Every chat inside a project must
+      // appear ONLY under that project in the Projects section.
+      //
+      // The three additional guards below close that gap without
+      // depending on backend behavior:
+      //
+      //   1. `id.startsWith('proj_')`     -- canonical project id
+      //                                       prefix; defensively
+      //                                       skip regardless of
+      //                                       `project_id`.
+      //   2. `id.startsWith('project_')`  -- alternative prefix
+      //                                       used by some older
+      //                                       migrations.
+      //   3. `knownProjectIds.has(id)`    -- covers a project
+      //                                       whose `id` does not
+      //                                       follow the prefix
+      //                                       convention but IS
+      //                                       present in the
+      //                                       Projects sidebar.
+      const knownProjectIds = new Set(
+        projectScopes.map((p) => p.scope_id),
+      );
+
       for (const c of list) {
         const pid = c?.project_id;
-        // Skip project chats: their memory is scoped to the
-        // project, not to the individual session.
+        // Primary check: has a real project_id.
         if (pid && pid !== 'default_project') continue;
+
         const id =
           typeof c?.id === 'string' ? c.id.trim() : '';
         if (!id) continue;
+
+        // Secondary checks: skip id values that look like (or ARE)
+        // a project, in case `project_id` was missing/stale.
+        if (id.startsWith('proj_')) continue;
+        if (id.startsWith('project_')) continue;
+        if (knownProjectIds.has(id)) continue;
+
         const rawTitle = typeof c?.title === 'string' ? c.title.trim() : '';
-        const title = rawTitle || id;
+        // Truncate very long titles. Chat titles fall back to the
+        // first user message in some sessions ("ما هي انواع الزهور
+        // التي احبها" is a whole question, not a title), so the
+        // sidebar would otherwise render multi-line prose where a
+        // short label belongs. 48 chars keeps ~one full word
+        // beyond the visible width while still distinguishing
+        // similar-looking sessions.
+        const truncatedTitle =
+          rawTitle.length > 48
+            ? `${rawTitle.slice(0, 48)}…`
+            : rawTitle;
+        const title = truncatedTitle || id;
         out.push({
           scope_type:
             CHAT_SCOPE_TYPE as unknown as MemoryScopeRef['scope_type'],
@@ -598,7 +654,7 @@ export default function MemoryBrowsePage() {
         });
       }
       return out;
-    }, [chatsQuery.data]);
+    }, [chatsQuery.data, projectScopes]);
 
   // ---- Render ---------------------------------------------------
   return (
