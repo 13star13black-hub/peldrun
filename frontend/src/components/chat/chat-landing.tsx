@@ -43,6 +43,14 @@ import { LexicalEditorComponent } from "./composer/lexical-editor";
 import { LexicalEditorHandle } from "./composer/types";
 import { commandRegistry } from "./composer/registry/command-registry";
 import { useChatStore } from "@/stores/chat-store";
+import { SimilarMemoriesPanel } from "@/features/memory/components/SimilarMemoriesPanel";
+import { useMemoryMode } from "@/features/memory/hooks/useMemoryMode";
+import { SEARCH_MIN_QUERY_LENGTH } from "@/features/memory/lib/constants";
+import {
+  AgenticMemorySearchButton,
+  AgenticMemorySearchCard,
+  useAgenticMemorySearch,
+} from "@/features/memory/components/AgenticMemorySearch";
 
 // ---------------------------------------------------------------------------
 // Multimodal attachment model
@@ -267,6 +275,37 @@ export function ChatLanding({
   // ChatLanding unmounts on the first successful dispatch, so the id
   // is scoped exactly to the "fresh session" window.
   const [landingChatId] = useState<string>(() => generateLandingChatId());
+
+  // ---- Memory integration ----
+  //
+  // Mirrors the `Composer` wiring (see composer.tsx): the similar-
+  // memories panel runs live while the user types, and the agentic
+  // search is an ON-DEMAND request (never a mode) that appears ABOVE
+  // the panel. `landingChatId` is used as the chat scope, even though
+  // that scope is empty by definition on a landing page -- the union
+  // of `user:default` + `project:<id>` still surfaces relevant
+  // memories, and the empty chat scope costs nothing on the backend.
+  const { canRead: memoryCanRead } = useMemoryMode();
+  const [previewEpoch, setPreviewEpoch] = useState(0);
+
+  const agentic = useAgenticMemorySearch({
+    query: inputValue,
+    scope: { chatId: landingChatId, userId: "default" },
+    // A sent message -- or a different landing id -- invalidates the
+    // evidence an agentic answer was based on. The epoch bump on
+    // dispatch resets the hook without needing an extra effect.
+    resetKey: `${landingChatId}:${previewEpoch}`,
+    // Probe only when memory is readable; an unauthenticated or
+    // read-disabled session must not hit the endpoint.
+    enabled: memoryCanRead,
+  });
+
+  // Drives the toolbar button's highlight. Never gates the panel.
+  const agenticShowing = agentic.running || agentic.result !== undefined;
+
+  // The backend turns agentic off at the operator level; in that case
+  // the button is HIDDEN (an operator decision, not a fixable state).
+  const agenticHidden = agentic.status?.enabled === false;
 
   // Web Search: temporary per-message toggle, chat mode only.
   const [webSearchEnabled, setWebSearchEnabled] = useState(false);
@@ -818,6 +857,11 @@ export function ChatLanding({
       return;
     }
 
+    // The message is being dispatched, so the agentic answer is no
+    // longer "about" anything on screen. Bumping the epoch resets
+    // the hook (result + in-flight record) via its `resetKey`.
+    setPreviewEpoch((epoch) => epoch + 1);
+
     // Only fully-uploaded images travel to the backend. Still-uploading
     // or errored entries are excluded.
     const readyImageRefs = pendingImageAttachments
@@ -1159,6 +1203,42 @@ export function ChatLanding({
           </div>
         )}
 
+        {/* ============ Memory preview ============
+            Mirrors composer.tsx (see the long comment there for the
+            full rationale). Two components, mutually exclusive by
+            DERIVED state (no latched flag, nothing persisted):
+
+              * default        -> `SimilarMemoriesPanel` (F8.2 live
+                                  semantic search, debounced).
+              * agentic answer -> `AgenticMemorySearchCard` replaces
+                                  it while on screen; dismissing
+                                  brings the panel back.
+
+            The outer gate keeps the strip absent (not merely empty)
+            when memory is unreadable or when the draft is too short,
+            so the composer height does not jump between states. */}
+        {memoryCanRead &&
+          landingChatId &&
+          inputValue.trim().length >= SEARCH_MIN_QUERY_LENGTH && (
+            <div className="px-2.5 pt-2">
+              {agenticShowing && !agenticHidden ? (
+                <AgenticMemorySearchCard
+                  {...agentic}
+                  query={inputValue}
+                  onDismiss={agentic.reset}
+                />
+              ) : (
+                <SimilarMemoriesPanel
+                  query={inputValue}
+                  chat_id={landingChatId}
+                  project_id={projectId ?? undefined}
+                  user_id="default"
+                  limit={3}
+                />
+              )}
+            </div>
+          )}
+
         {/* Lexical Omnibar Editor */}
         <div className="w-full">
           <LexicalEditorComponent
@@ -1257,6 +1337,38 @@ export function ChatLanding({
                 <span> Search</span>
 
               </button>
+            )}
+
+            {/* ============ Agentic memory search ============
+                Rendered in BOTH exec modes -- memory preview runs in
+                Agent and Chat alike, unlike Web Search.
+
+                SEMANTICS: this is a REQUEST, not a mode. It starts
+                OFF, nothing is persisted, and pressing it only asks
+                for one synthesized answer for the current draft.
+                The similar-memories panel keeps running underneath,
+                unaffected.
+
+                It is disabled (not hidden) while no model is
+                resolved or during a live run -- a missing control
+                leaves the feature undiscoverable. It IS hidden when
+                the operator disabled agentic in settings: an
+                operator decision removed the feature, so a
+                permanently dead button is only noise.
+
+                `hostDisabled={false}`: the landing page has no
+                equivalent of composer's `isRunning` / `isSubmitting`
+                (ChatLanding unmounts on first dispatch), and file
+                uploads are orthogonal to a memory query -- so no
+                host-level gate is needed. The button manages its
+                own `agentic.running` disable state internally. */}
+            {memoryCanRead && !agenticHidden && (
+              <AgenticMemorySearchButton
+                {...agentic}
+                mode="toggle"
+                pressed={agenticShowing}
+                hostDisabled={false}
+              />
             )}
 
             {/* Agent Selector, Tools, & Delegation (Agent Mode Only) */}
