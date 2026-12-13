@@ -89,7 +89,20 @@ export function ProjectOverrideForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
 
-  const globalBase = query.data?.effective ?? null;
+  // The MERGE BASELINE the form compares against. MUST be the
+  // PURE GLOBAL settings (`base`), not the already-merged
+  // `effective` view: comparing a delta against the merged view
+  // would find zero differences whenever the override's value
+  // happens to match the effective's value (which is always true
+  // by construction). That bug manifested as "the form clears
+  // itself after Save" -- the user saved a change, and the next
+  // render computed an empty delta because base.default_limit
+  // (now equal to override.default_limit) hid the difference.
+  //
+  // `effective` remains in the response for diagnostics and for
+  // callers that want the already-resolved view, but this form
+  // needs the pre-merge baseline.
+  const globalBase = query.data?.base ?? null;
   const initialOverride = query.data?.override ?? null;
 
   useEffect(() => {
@@ -118,13 +131,42 @@ export function ProjectOverrideForm({
   }, [globalBase, initialOverride, form]);
 
   const isDirty = Object.keys(patch).length > 0 || Object.keys(form).length > 0;
+  // Null-check `globalBase` explicitly: the `!` non-null assertion
+  // that used to guard this line was a lie. `globalBase` is derived
+  // from `query.data?.base ?? null`, and a backend that has not yet
+  // been restarted (i.e. still returns the pre-fix response shape
+  // without a `base` field) makes `query.data.base` `undefined`,
+  // which `?? null` turns back into null. The `globalBase!` claim
+  // compiled but crashed at runtime with
+  // "Cannot read properties of null (reading 'mode')" the moment
+  // the operator loaded this page against an un-restarted backend.
+  //
+  // `globalBase !== null` both short-circuits the crash AND lets
+  // TypeScript narrow `globalBase` to `MemorySettings` inside the
+  // `computeEffectiveOverride` call below, so no `!` is needed.
   const hasExistingOverride =
+    globalBase !== null &&
     initialOverride !== null &&
-    Object.keys(computeEffectiveOverride(globalBase!, initialOverride)).length >
+    Object.keys(computeEffectiveOverride(globalBase, initialOverride)).length >
       0;
 
-  // ---- Loading / error ------------------------------------------
-  if (query.isLoading || !globalBase) {
+  // ---- Loading / error / shape ---------------------------------
+  //
+  // Three distinct states the operator can hit:
+  //
+  //   1. Request in flight        -> skeleton
+  //   2. Request failed           -> error banner (from the API)
+  //   3. Response is old-shape    -> actionable error telling the
+  //                                  operator to restart the
+  //                                  backend. This state happens
+  //                                  during a rolling upgrade
+  //                                  (frontend deployed before
+  //                                  backend restart) and used to
+  //                                  surface as an infinite
+  //                                  skeleton plus a null-pointer
+  //                                  crash from
+  //                                  `hasExistingOverride`.
+  if (query.isLoading) {
     return (
       <div
         className={cn('space-y-3', className)}
@@ -141,6 +183,21 @@ export function ProjectOverrideForm({
       <MemoryBanner
         tone="error"
         message={query.error.message}
+        className={className}
+      />
+    );
+  }
+
+  if (!globalBase) {
+    return (
+      <MemoryBanner
+        tone="error"
+        message={
+          'The backend response is missing the `base` field for this ' +
+          "project's settings. This usually means the backend was not " +
+          'restarted after the recent settings API update. Restart the ' +
+          'backend and reload this page.'
+        }
         className={className}
       />
     );

@@ -329,6 +329,27 @@
       "sessions": "Sessions",
       "chats": "Chats",
       "agents": "Agents"
+    },
+    "bulk": {
+      "selected_one": "{{count}} selected",
+      "selected_other": "{{count}} selected",
+      "archiveButton": "Archive",
+      "archiveHint": "Archive the selected memories (reversible)",
+      "deleteButton": "Delete permanently",
+      "deleteHint": "Permanently delete the selected memories",
+      "scopeMismatchTitle": "Cannot delete across scopes",
+      "scopeMismatch": "The selected memories span multiple scopes. Narrow the filter to one scope before continuing.",
+      "deleteTitle": "Permanently delete {{count}} memories?",
+      "deleteDescription": "You are about to permanently delete {{count}} memories from {{scope}}. This cannot be undone.",
+      "deleteConfirmButton": "Delete {{count}}",
+      "archiveSuccessTitle": "Archived",
+      "archiveSuccess_one": "Archived {{count}} memory.",
+      "archiveSuccess_other": "Archived {{count}} memories.",
+      "deleteSuccessTitle": "Deleted",
+      "deleteSuccess_one": "Permanently deleted {{count}} memory.",
+      "deleteSuccess_other": "Permanently deleted {{count}} memories.",
+      "partialFailureTitle": "Bulk action partially completed",
+      "partialFailure": "{{failed}} of {{total}} failed. Check the browser console for details."
     }
   },
   "entry": {
@@ -377,6 +398,17 @@
       "createTitle": "New memory",
       "editTitle": "Edit memory",
       "unsavedChanges": "You have unsaved changes. Leave anyway?"
+    },
+    "create": {
+      "scope": {
+        "label": "Save to",
+        "this_chat": "This chat",
+        "this_chat_description": "Saved in this conversation only. Deleted when the chat is deleted.",
+        "this_project": "This project",
+        "this_project_description": "Saved in the project. Visible to every chat in this project. Deleted when the project is deleted.",
+        "personal": "Personal (all chats)",
+        "personal_description": "Saved to your personal memory. Visible from every chat and project. Persists until you delete it manually."
+      }
     },
     "delete": {
       "softTitle": "Archive this memory?",

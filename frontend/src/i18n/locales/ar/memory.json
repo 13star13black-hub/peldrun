@@ -333,6 +333,36 @@
       "sessions": "الجلسات",
       "chats": "المحادثات",
       "agents": "الوكلاء"
+    },
+    "bulk": {
+      "selected_one": "تم تحديد ذكرى واحدة",
+      "selected_two": "تم تحديد ذكرتين",
+      "selected_few": "تم تحديد {{count}} ذكريات",
+      "selected_many": "تم تحديد {{count}} ذكرى",
+      "selected_other": "تم تحديد {{count}} ذكرى",
+      "archiveButton": "أرشفة",
+      "archiveHint": "أرشفة الذكريات المحددة (قابل للتراجع)",
+      "deleteButton": "حذف نهائي",
+      "deleteHint": "حذف الذكريات المحددة نهائيًا",
+      "scopeMismatchTitle": "لا يمكن الحذف عبر النطاقات",
+      "scopeMismatch": "الذكريات المحددة تنتمي إلى نطاقات مختلفة. ضيّق الفلتر إلى نطاق واحد قبل المتابعة.",
+      "deleteTitle": "حذف {{count}} ذكرى نهائيًا؟",
+      "deleteDescription": "أنت على وشك حذف {{count}} ذكرى نهائيًا من {{scope}}. لا يمكن التراجع عن هذا.",
+      "deleteConfirmButton": "حذف {{count}}",
+      "archiveSuccessTitle": "تمت الأرشفة",
+      "archiveSuccess_one": "تمت أرشفة ذكرى واحدة.",
+      "archiveSuccess_two": "تمت أرشفة ذكرتين.",
+      "archiveSuccess_few": "تمت أرشفة {{count}} ذكريات.",
+      "archiveSuccess_many": "تمت أرشفة {{count}} ذكرى.",
+      "archiveSuccess_other": "تمت أرشفة {{count}} ذكرى.",
+      "deleteSuccessTitle": "تم الحذف",
+      "deleteSuccess_one": "تم حذف ذكرى واحدة نهائيًا.",
+      "deleteSuccess_two": "تم حذف ذكرتين نهائيًا.",
+      "deleteSuccess_few": "تم حذف {{count}} ذكريات نهائيًا.",
+      "deleteSuccess_many": "تم حذف {{count}} ذكرى نهائيًا.",
+      "deleteSuccess_other": "تم حذف {{count}} ذكرى نهائيًا.",
+      "partialFailureTitle": "اكتملت العملية جزئيًا",
+      "partialFailure": "فشل {{failed}} من {{total}}. تحقق من console المتصفح للتفاصيل."
     }
   },
   "entry": {
@@ -381,6 +411,17 @@
       "createTitle": "ذكرى جديدة",
       "editTitle": "تعديل الذكرى",
       "unsavedChanges": "لديك تغييرات غير محفوظة. هل تريد المغادرة؟"
+    },
+    "create": {
+      "scope": {
+        "label": "حفظ في",
+        "this_chat": "هذه المحادثة",
+        "this_chat_description": "تُحفظ في هذه المحادثة فقط. تُحذف عند حذف المحادثة.",
+        "this_project": "هذا المشروع",
+        "this_project_description": "تُحفظ في المشروع. مرئية لكل المحادثات في هذا المشروع. تُحذف عند حذف المشروع.",
+        "personal": "شخصية (كل المحادثات)",
+        "personal_description": "تُحفظ في ذاكرتك الشخصية. مرئية من كل المحادثات والمشاريع. تبقى حتى تحذفها يدويًا."
+      }
     },
     "delete": {
       "softTitle": "أرشفة هذه الذكرى؟",

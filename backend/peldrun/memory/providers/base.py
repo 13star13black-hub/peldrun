@@ -92,6 +92,7 @@ from typing import Any, List, Optional
 from peldrun.memory.domain import (
     MemoryEntry,
     MemoryProvider,
+    MemoryScope,
 )
 
 
@@ -312,6 +313,50 @@ class BaseMemoryProvider(ABC, MemoryProvider):
         Failures SHOULD be logged and swallowed. A failure to
         update ``last_used_at`` only affects future ranking; it
         must not abort a run whose retrieval already succeeded.
+        """
+        ...
+
+    @abstractmethod
+    async def purge_scope(
+        self,
+        scope_type: MemoryScope,
+        scope_id: str,
+    ) -> int:
+        """Hard-delete every entry owned by a ``(scope_type, scope_id)``.
+
+        Called by the deletion coordinator when a chat, project, or
+        user scope is being removed. The contract:
+
+          * delete ONLY rows whose ``(scope_type, scope_id)``
+            matches the arguments -- no cross-scope wipe,
+          * return the number of rows actually removed (0 is a
+            valid result -- "the scope was already empty"),
+          * clean up the FTS index via the same mechanism used
+            for hard-deletes elsewhere in the provider (SQLite
+            trigger, or explicit FTS delete).
+
+        Unlike ``delete`` (soft, per-entry), this is HARD and
+        BULK. Implementations MUST NOT fall back to archiving --
+        the caller has explicitly requested permanent removal.
+
+        Why this is a separate method from ``bulk_purge``
+        --------------------------------------------------
+        ``bulk_purge(project_id)`` on the SQLite side is fixed to
+        ``scope_type='project'`` and predates this contract. This
+        method is generic over any ``MemoryScope``, so the same
+        deletion path serves chat / project / user scopes without
+        special-casing in the router layer.
+
+        Raises
+        ------
+        MemoryValidationError
+            When ``scope_type`` is not a ``MemoryScope`` or
+            ``scope_id`` is empty.
+        MemoryUnavailableError
+            When the backend cannot execute the delete. The
+            caller MUST treat a raise as "purge did not
+            complete" and re-attempt later (the Tombstone is
+            still pending).
         """
         ...
 

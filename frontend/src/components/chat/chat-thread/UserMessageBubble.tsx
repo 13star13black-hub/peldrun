@@ -1,7 +1,7 @@
 // src/components/chat/chat-thread/UserMessageBubble.tsx
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Copy,
   Check,
@@ -14,7 +14,10 @@ import type { AttachedUserFile } from "./types";
 import { parsePromptAndAttachments } from "./utils";
 import { AttachedFileCard } from "./AttachedFileCard";
 
-import { EntryEditor } from "@/features/memory/components/EntryEditor";
+import {
+  EntryEditor,
+  type ScopeOption,
+} from "@/features/memory/components/EntryEditor";
 import { useMemoryMode } from "@/features/memory/hooks/useMemoryMode";
 import { MemoryScope } from "@/features/memory/types/enums";
 
@@ -27,12 +30,33 @@ export interface UserMessageBubbleProps {
   onCopy: (text: string, id: string) => void;
   onSelectFile?: (name: string) => void;
   /**
-   * Chat identifier used as the target scope when the user saves
-   * this message as a memory entry. Optional -- when omitted (e.g.
-   * for callers that do not wire memory), the save button is not
+   * Chat identifier, used to derive the default write scope when
+   * this chat is NOT inside a project. Optional -- when neither
+   * `chatId` nor `projectId` is provided, the save button is not
    * rendered at all.
    */
   chatId?: string;
+  /**
+   * Project identifier, when the chat belongs to a project. Takes
+   * precedence over `chatId` when deriving the default write scope,
+   * mirroring the backend's `_derive_scope` contract:
+   *
+   *   * project chat  -> scope = (PROJECT, projectId)
+   *   * standalone chat -> scope = (CHAT, chatId)
+   *
+   * This guarantees that a memory saved via this button lands in the
+   * SAME scope as an auto-extracted memory from the same turn, so
+   * retrieval (which uses `mode="context"`) actually sees it.
+   *
+   * Why the save must go to PROJECT (not CHAT) inside a project:
+   * per-turn retrieval for a project chat resolves to
+   * `[user:default, project:<id>]` and NEVER includes the chat's own
+   * `chat:<id>`. Saving to `chat:<id>` from inside a project would
+   * therefore produce a memory that NO reader can see -- it would
+   * silently disappear from every future retrieval, including the
+   * current chat's next turn.
+   */
+  projectId?: string;
 }
 
 export function UserMessageBubble({
@@ -44,6 +68,7 @@ export function UserMessageBubble({
   onCopy,
   onSelectFile,
   chatId,
+  projectId,
 }: UserMessageBubbleProps) {
   const [isExpanded, setIsExpanded] = useState(false);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
@@ -62,6 +87,94 @@ export function UserMessageBubble({
   // but stays disabled with a tooltip explaining why -- the user
   // can see it exists and understands what to fix.
   const { canRead, canWrite } = useMemoryMode();
+
+  // ---- Default target scope ------------------------------------
+  //
+  // Mirrors `peldrun.memory.domain.scope.resolve_scope` (backend)
+  // and `trigger_router._derive_scope` so a manual save targets the
+  // SAME scope as an auto-extracted memory from the same turn.
+  //
+  // Project chats MUST save to `project:<id>` -- never `chat:<id>` --
+  // because per-turn retrieval for a project chat never includes the
+  // chat's own scope. Saving to `chat:<id>` from inside a project
+  // produces a memory that no reader can see (a silent no-op).
+  //
+  // Standalone chats save to `chat:<id>`, which per-turn retrieval
+  // DOES include (as part of the context set). The `user:default`
+  // scope is intentionally NOT the default: user-scope memories are
+  // cross-project durable facts (name, role, global preferences) and
+  // should be saved via an explicit user action, not implicitly by
+  // clicking "Save to memory" from an arbitrary chat message.
+  const defaultScope = useMemo<{
+    scope_type: MemoryScope;
+    scope_id: string;
+  } | null>(() => {
+    if (projectId) {
+      return {
+        scope_type: MemoryScope.PROJECT,
+        scope_id: projectId,
+      };
+    }
+    if (chatId) {
+      return {
+        scope_type: MemoryScope.CHAT,
+        scope_id: chatId,
+      };
+    }
+    return null;
+  }, [chatId, projectId]);
+
+  // ---- Scope options for the save dialog -----------------------
+  //
+  // The options mirror the backend's read/write contract:
+  //
+  //   * Project chat: PROJECT (this project) + USER (personal).
+  //     Chat scope is deliberately NOT offered because a chat
+  //     inside a project has no standalone chat-scope memory --
+  //     saving one would be invisible to every reader, including
+  //     the current chat's next turn.
+  //
+  //   * Standalone chat: CHAT (this chat) + USER (personal).
+  //     Project scope is deliberately NOT offered because there
+  //     is no project to write to.
+  //
+  // Personal is ALWAYS offered because it is the only scope
+  // that survives chat deletion and stays visible from every
+  // context -- exactly the class of durable user facts
+  // (preferences, name, role) the "Save to memory" button most
+  // often captures.
+  const availableScopes = useMemo<ScopeOption[]>(() => {
+    const opts: ScopeOption[] = [];
+    if (projectId) {
+      opts.push({
+        scope_type: MemoryScope.PROJECT,
+        scope_id: projectId,
+        label_key: 'entry.create.scope.this_project',
+        description_key: 'entry.create.scope.this_project_description',
+      });
+    } else if (chatId) {
+      opts.push({
+        scope_type: MemoryScope.CHAT,
+        scope_id: chatId,
+        label_key: 'entry.create.scope.this_chat',
+        description_key: 'entry.create.scope.this_chat_description',
+      });
+    }
+    // Personal is only offered when a context scope exists.
+    // Without one the save button is hidden entirely (see the
+    // `defaultScope && ...` guard below), so this branch is
+    // unreachable in practice -- it is here so the array is
+    // always homogeneous.
+    if (opts.length > 0) {
+      opts.push({
+        scope_type: MemoryScope.USER,
+        scope_id: 'default',
+        label_key: 'entry.create.scope.personal',
+        description_key: 'entry.create.scope.personal_description',
+      });
+    }
+    return opts;
+  }, [chatId, projectId]);
 
   const isLongText =
     displayText.length > 220 || displayText.split("\n").length > 4;
@@ -139,7 +252,7 @@ export function UserMessageBubble({
           </button>
 
           {/* ---- Save to memory ---- */}
-          {chatId && canRead && (
+          {defaultScope && canRead && (
             <button
               type="button"
               onClick={openSaveDialog}
@@ -147,7 +260,7 @@ export function UserMessageBubble({
               className="p-1 hover:text-foreground text-muted-foreground transition-all cursor-pointer rounded disabled:cursor-not-allowed disabled:opacity-40"
               title={
                 canWrite
-                  ? "Save this message to memory"
+                  ? `Save this message to ${defaultScope.scope_type} memory`
                   : "Memory is read-only -- switch to read & write to save"
               }
               aria-label="Save message to memory"
@@ -159,15 +272,14 @@ export function UserMessageBubble({
       </div>
 
       {/* ---- Save-to-memory dialog ---- */}
-      {chatId && canWrite && (
+      {defaultScope && canWrite && (
         <EntryEditor
           open={saveDialogOpen}
           onOpenChange={setSaveDialogOpen}
           mode="create"
-          scope={{
-            scope_type: MemoryScope.CHAT,
-            scope_id: chatId,
-          }}
+          scope={defaultScope}
+          allowScopeSelection={availableScopes.length > 1}
+          availableScopes={availableScopes}
           initialContent={displayText}
         />
       )}

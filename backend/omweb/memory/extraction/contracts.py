@@ -80,6 +80,7 @@ from peldrun.memory.domain.enums import (
     MemoryScope,
     MemoryType,
 )
+from peldrun.memory.domain.suggested_scope import SuggestedScope
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +279,38 @@ class MemoryCandidate(BaseModel):
             "supporting this candidate. A future Phase may "
             "support multiple evidence items; Phase 1 keeps it "
             "to one to minimize LLM output size."
+        ),
+    )
+
+    suggested_scope: SuggestedScope = Field(
+        default=SuggestedScope.CHAT,
+        description=(
+            "LLM's scope proposal. The MemoryScopePolicy makes "
+            "the final decision; this is only a suggestion."
+        ),
+    )
+    scope_confidence: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "LLM's confidence in suggested_scope. Only PERSONAL "
+            "suggestions with confidence >= the policy threshold "
+            "are eligible for user: scope."
+        ),
+    )
+    is_about_user: bool = Field(
+        default=False,
+        description=(
+            "True when the content describes the USER as an "
+            "individual (identity, preferences, habits), NOT "
+            "the project."
+        ),
+    )
+    reasoning: str = Field(
+        default="",
+        description=(
+            "LLM's short justification for the classification."
         ),
     )
 

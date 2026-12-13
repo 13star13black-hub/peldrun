@@ -388,10 +388,30 @@ class MemoryEntry(BaseModel):
         default=None,
         description=(
             "Extraction provenance (Phase 1-B, §22). MANDATORY when "
-            "`provenance.source_type == MemorySourceType.EXTRACTION`; "
+            "`provenance.source_type == MemorySourceType.EXTRACTION` "
+            "OR `MemorySourceType.EXTRACTION_INFERRED_USER`; "
             "FORBIDDEN otherwise. Enforced by a model-level "
             "validator below. Persisted as `extraction_meta_json` "
             "in the `memories` table."
+        ),
+    )
+
+    # ------------------------- classification (v8) -------------------------
+
+    classification_metadata_json: Optional[str] = Field(
+        default=None,
+        description=(
+            "JSON-encoded classification metadata for auto-inferred "
+            "personal memories. Populated by MemoryExtractionWorker "
+            "from MemoryScopePolicy.decide_write_scope when the "
+            "LLM-suggested scope is 'personal' and all 5 gates pass. "
+            "The encoded object carries: suggested_scope, "
+            "scope_confidence, is_about_user, pattern_validated, "
+            "auto_saved, and reasoning. NULL for every other source "
+            "type. Enforced at write time by "
+            "MemoryWritePipeline._enforce_user_scope_ownership. "
+            "Persisted as `classification_metadata_json` in the "
+            "`memories` table (v8 migration)."
         ),
     )
 
@@ -576,11 +596,21 @@ class MemoryEntry(BaseModel):
         """Enforce the extraction_meta <-> source_type invariant.
 
         Rules:
-          * EXTRACTION source  => extraction_meta MUST be present.
-          * Any other source   => extraction_meta MUST be None.
+          * EXTRACTION or EXTRACTION_INFERRED_USER source
+            => extraction_meta MUST be present.
+          * Any other source
+            => extraction_meta MUST be None.
+
+        EXTRACTION_INFERRED_USER was added in v8 to distinguish
+        auto-extracted personal memories (LLM classified as
+        'personal' + passed pattern validation + confidence
+        threshold) from legacy EXTRACTION writes. Both still
+        carry extraction_meta because both come from the
+        extraction pipeline, so the explainability guarantee
+        ("which job produced this?") holds for both.
 
         Rationale:
-          * An EXTRACTION entry without meta breaks the
+          * An extraction-sourced entry without meta breaks the
             explainability guarantee -- the UI cannot answer
             "which job produced this?".
           * A user-created entry WITH meta is a data bug --
@@ -592,23 +622,25 @@ class MemoryEntry(BaseModel):
         and the observed state so the caller knows exactly what
         to fix.
         """
-        is_extraction = (
-            self.provenance.source_type
-            is MemorySourceType.EXTRACTION
+        source = self.provenance.source_type
+        is_extraction = source in (
+            MemorySourceType.EXTRACTION,
+            MemorySourceType.EXTRACTION_INFERRED_USER,
         )
         has_meta = self.extraction_meta is not None
 
         if is_extraction and not has_meta:
             raise ValueError(
-                "MemoryEntry with source_type=EXTRACTION MUST "
-                "carry extraction_meta; the extraction pipeline "
-                "must set it when building the entry"
+                f"MemoryEntry with source_type={source.value!r} "
+                f"MUST carry extraction_meta; the extraction "
+                f"pipeline must set it when building the entry"
             )
         if not is_extraction and has_meta:
             raise ValueError(
-                f"MemoryEntry with source_type={self.provenance.source_type.value!r} "
+                f"MemoryEntry with source_type={source.value!r} "
                 f"MUST NOT carry extraction_meta; only "
-                f"'extraction' entries may have one"
+                f"'extraction' or 'extraction_inferred_user' "
+                f"entries may have one"
             )
         return self
 

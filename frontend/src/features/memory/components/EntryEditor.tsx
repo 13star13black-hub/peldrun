@@ -83,6 +83,25 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 // Props
 // ---------------------------------------------------------------------------
 
+/**
+ * One selectable option in the scope-selector radio group.
+ *
+ * Only rendered when `allowScopeSelection` is true AND
+ * `availableScopes.length > 1`. Each option carries i18n KEYS
+ * (not pre-translated strings) so the caller does not need to
+ * import i18n itself -- `EntryEditor` translates on render,
+ * keeping the feature's i18n responsibilities local to the
+ * component that renders the strings.
+ */
+export interface ScopeOption {
+  scope_type: MemoryScope;
+  scope_id: string;
+  /** i18n key for the option's short label, e.g. 'entry.create.scope.this_chat'. */
+  label_key: string;
+  /** Optional i18n key for the one-line description shown below the label. */
+  description_key?: string;
+}
+
 export interface EntryEditorProps {
   /** Whether the dialog is rendered. */
   open: boolean;
@@ -124,6 +143,27 @@ export interface EntryEditorProps {
    * (e.g. open the new entry's detail page).
    */
   onSaved?: (entry: MemoryEntry) => void;
+
+  /**
+   * When `true` AND `mode='create'`, the editor shows a radio
+   * group above the content field letting the user pick the
+   * target scope from `availableScopes`. When `false` (the
+   * default), the scope is fixed to the `scope` prop and no
+   * selector is shown -- matching the existing behavior.
+   *
+   * Only meaningful in create mode: edit mode cannot change an
+   * entry's scope (the backend rejects scope changes on PATCH),
+   * so the flag is silently ignored when `mode='edit'`.
+   */
+  allowScopeSelection?: boolean;
+
+  /**
+   * The options shown when `allowScopeSelection=true`. Ignored
+   * when the flag is false, empty, or has only ONE option
+   * (a single-option group is UI noise; the single option is
+   * used as the effective scope without rendering a group).
+   */
+  availableScopes?: ScopeOption[];
 }
 
 // ---------------------------------------------------------------------------
@@ -138,6 +178,8 @@ export function EntryEditor({
   initialContent,
   scope,
   onSaved,
+  allowScopeSelection = false,
+  availableScopes,
 }: EntryEditorProps) {
   const { t } = useTranslation('memory');
   const titleId = useId();
@@ -162,6 +204,16 @@ export function EntryEditor({
   const [tags, setTags] = useState<string[]>([]);
   const [isPinned, setIsPinned] = useState(DEFAULT_IS_PINNED);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  // The scope the user has selected in the radio group. Initialized
+  // to the caller's `scope` prop on every open (see the reset
+  // effect below) and kept as user state so switching options
+  // inside the dialog does not require remounting it. In edit
+  // mode this stays equal to `scope` because scope changes are
+  // forbidden on PATCH.
+  const [selectedScope, setSelectedScope] = useState<{
+    scope_type: MemoryScope;
+    scope_id: string;
+  }>(scope);
   const contentRef = useRef<HTMLTextAreaElement>(null);
   const panelRef = useRef<HTMLFormElement>(null);
 
@@ -174,6 +226,11 @@ export function EntryEditor({
   // ---- Reset state when the dialog opens -------------------------
   useEffect(() => {
     if (!open) return;
+    // Reset the selected scope on every open. In edit mode it
+    // mirrors `scope` (which is immutable). In create mode it
+    // defaults to `scope` (the caller's proposed default) and
+    // the user can switch it via the radio group.
+    setSelectedScope(scope);
     if (mode === 'edit' && entry) {
       setContent(entry.content);
       setMemoryType(entry.memory_type);
@@ -191,7 +248,14 @@ export function EntryEditor({
     // Focus content after paint.
     const handle = setTimeout(() => contentRef.current?.focus(), 0);
     return () => clearTimeout(handle);
-  }, [open, mode, entry, initialContent]);
+  }, [
+    open,
+    mode,
+    entry,
+    initialContent,
+    scope.scope_type,
+    scope.scope_id,
+  ]);
 
   // ---- Escape to close -------------------------------------------
   useEffect(() => {
@@ -225,26 +289,32 @@ export function EntryEditor({
     if (!canWrite) return;
     searchMutation.mutate({
       query: debouncedContent,
-      scope_type: scope.scope_type,
-      scope_id: scope.scope_id,
+      scope_type: selectedScope.scope_type,
+      scope_id: selectedScope.scope_id,
       limit: 3,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [debouncedContent, mode, scope.scope_type, scope.scope_id, canWrite]);
+  }, [
+    debouncedContent,
+    mode,
+    selectedScope.scope_type,
+    selectedScope.scope_id,
+    canWrite,
+  ]);
 
   // ---- Derived: initial draft shape for validation --------------
   const draftSnapshot = useMemo<MemoryEntryDraft>(
     () => ({
       content,
       memory_type: memoryType,
-      scope_type: scope.scope_type,
-      scope_id: scope.scope_id,
+      scope_type: selectedScope.scope_type,
+      scope_id: selectedScope.scope_id,
       importance,
       tags,
       is_pinned: isPinned,
       contentTouched: content.length > 0,
     }),
-    [content, memoryType, scope, importance, tags, isPinned],
+    [content, memoryType, selectedScope, importance, tags, isPinned],
   );
 
   // ---- Submit ---------------------------------------------------
@@ -256,8 +326,8 @@ export function EntryEditor({
         content,
         memory_type: memoryType,
         source_type: MemorySourceType.EXPLICIT_USER,
-        scope_type: scope.scope_type,
-        scope_id: scope.scope_id,
+        scope_type: selectedScope.scope_type,
+        scope_id: selectedScope.scope_id,
         importance,
         tags,
         is_pinned: isPinned,
@@ -335,7 +405,7 @@ export function EntryEditor({
     mode === 'create'
       ? t('entry.drafts.createTitle')
       : t('entry.drafts.editTitle');
-  const scopeLabel = `${scope.scope_type}:${scope.scope_id}`;
+  const scopeLabel = `${selectedScope.scope_type}:${selectedScope.scope_id}`;
   const saveLabel = isPending ? t('common.saving') : t('common.save');
 
   return (
@@ -385,9 +455,11 @@ export function EntryEditor({
               {title}
             </h2>
             <ScopeBadge
-              scope_type={scope.scope_type}
+              scope_type={selectedScope.scope_type}
               scope_id={
-                scope.scope_type === 'user' ? undefined : scope.scope_id
+                selectedScope.scope_type === 'user'
+                  ? undefined
+                  : selectedScope.scope_id
               }
               size="xs"
             />
@@ -407,6 +479,75 @@ export function EntryEditor({
 
         {/* Body -- scrollable */}
         <div className="flex-1 space-y-3 overflow-y-auto p-3">
+          {/* Scope selector (create mode + opt-in only) */}
+          {mode === 'create' &&
+            allowScopeSelection &&
+            Array.isArray(availableScopes) &&
+            availableScopes.length > 1 && (
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-foreground">
+                  {t('entry.create.scope.label')}
+                </label>
+                <div
+                  role="radiogroup"
+                  aria-label={t('entry.create.scope.label')}
+                  className="space-y-1"
+                >
+                  {availableScopes.map((opt) => {
+                    const isSelected =
+                      selectedScope.scope_type === opt.scope_type &&
+                      selectedScope.scope_id === opt.scope_id;
+                    const radioId = `entry-scope-${opt.scope_type}-${opt.scope_id}`;
+                    return (
+                      <label
+                        key={`${opt.scope_type}:${opt.scope_id}`}
+                        htmlFor={radioId}
+                        className={cn(
+                          'flex cursor-pointer items-start gap-2 rounded-md border p-2 transition-colors',
+                          isSelected
+                            ? 'border-primary/60 bg-primary/5'
+                            : 'border-border hover:bg-muted/40',
+                          isPending && 'cursor-not-allowed opacity-60',
+                        )}
+                      >
+                        <input
+                          id={radioId}
+                          type="radio"
+                          name="entry-scope"
+                          checked={isSelected}
+                          onChange={() =>
+                            setSelectedScope({
+                              scope_type: opt.scope_type,
+                              scope_id: opt.scope_id,
+                            })
+                          }
+                          disabled={isPending}
+                          className="mt-0.5 h-3.5 w-3.5 border-border text-primary focus:ring-2 focus:ring-primary focus:ring-offset-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="text-xs font-medium text-foreground">
+                              {t(opt.label_key)}
+                            </span>
+                            {opt.scope_type !== 'user' && (
+                              <code className="rounded bg-muted px-1 py-0.5 text-[10px] font-mono text-muted-foreground">
+                                {opt.scope_id}
+                              </code>
+                            )}
+                          </div>
+                          {opt.description_key && (
+                            <div className="mt-0.5 text-[10px] text-muted-foreground">
+                              {t(opt.description_key)}
+                            </div>
+                          )}
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
           {/* Content */}
           <div>
             <label

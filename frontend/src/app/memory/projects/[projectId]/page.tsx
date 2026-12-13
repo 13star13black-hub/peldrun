@@ -16,6 +16,7 @@
 
 'use client';
 
+import { useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
@@ -27,6 +28,8 @@ import {
   RefreshCw,
   Zap,
 } from 'lucide-react';
+
+import { useProjectStore } from '@/stores/project-store';
 
 import {
   useMemorySettings,
@@ -47,6 +50,40 @@ export default function ProjectDetailPage() {
   const projectId = Array.isArray(params?.projectId)
     ? params.projectId[0]
     : params?.projectId;
+
+  // Display-name lookup. The URL, breadcrumbs, "Browse" link, and
+  // every scope reference MUST keep using `projectId` (immutable
+  // identifier) -- the name is DISPLAY-ONLY. This mirrors the
+  // pattern used in `/memory/browse` so the two pages agree on
+  // what a "project" is.
+  //
+  // `loadProjects()` is idempotent and covers direct-URL navigation
+  // (someone pasting a `/memory/projects/proj_xyz` link into a
+  // fresh tab) without requiring a visit to `/projects` first.
+  const projectOrder = useProjectStore((s) => s.projectOrder);
+  const projectsById = useProjectStore((s) => s.projectsById);
+  const loadProjects = useProjectStore((s) => s.loadProjects);
+
+  useEffect(() => {
+    if (projectOrder.length === 0) {
+      void loadProjects();
+    }
+  }, [projectOrder.length, loadProjects]);
+
+  const projectNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const id of projectOrder) {
+      const name = projectsById[id]?.name;
+      if (typeof name === 'string' && name.trim()) {
+        map.set(id, name.trim());
+      }
+    }
+    return map;
+  }, [projectsById, projectOrder]);
+
+  const displayName = projectId
+    ? projectNameById.get(projectId) ?? projectId
+    : '';
 
   const settingsQuery = useMemorySettings();
   const mode = settingsQuery.data?.mode;
@@ -96,8 +133,30 @@ export default function ProjectDetailPage() {
       </div>
 
       <div>
-        <h2 className="text-lg font-semibold font-heading text-foreground font-mono">
-          {t('projects.detail.title', { id: projectId })}
+        {/*
+         * The title shows the display name when the catalog has
+         * resolved it, falling back to the raw id while loading (or
+         * for orphaned projects whose catalog entry was deleted but
+         * whose memories still exist).
+         *
+         * `font-mono` is applied only to the id fallback so the
+         * visual distinction between "human-readable name" and
+         * "opaque identifier" is preserved -- matching the behavior
+         * on `/memory/browse`'s project list.
+         *
+         * The raw id is always available via `title` (hover
+         * tooltip) regardless of which branch renders, so an
+         * operator debugging a stale bookmark can still see the
+         * canonical identifier without leaving the page.
+         */}
+        <h2
+          className={
+            'text-lg font-semibold font-heading text-foreground' +
+            (displayName === projectId ? ' font-mono' : '')
+          }
+          title={projectId}
+        >
+          {displayName || projectId}
         </h2>
         <p className="text-[11px] text-muted-foreground">
           {t('projects.detail.stats')}

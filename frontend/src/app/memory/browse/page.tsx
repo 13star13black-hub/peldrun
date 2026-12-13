@@ -36,9 +36,23 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Brain, Plus, User, FolderOpen, MessageSquare } from 'lucide-react';
+import {
+  Archive,
+  Brain,
+  Plus,
+  Trash2,
+  User,
+  FolderOpen,
+  MessageSquare,
+} from 'lucide-react';
+
+import { showToast } from '@/components/ui/ToastNotification';
 
 import BrainNetwork from "@/components/BrainNetwork";
 
@@ -54,6 +68,7 @@ import {
   useProjectsList,
   useMemorySettings,
 } from '../../../features/memory/api/queries';
+import { useProjectStore } from '@/stores/project-store';
 import {
   useDeleteEntry,
   usePromoteEntry,
@@ -109,6 +124,46 @@ export default function MemoryBrowsePage() {
   const settingsQuery = useMemorySettings();
   const canWrite = settingsQuery.data?.mode === 'read_write';
   const canRead = settingsQuery.data?.mode !== 'disabled';
+
+  // ---- Project display names ------------------------------------
+  //
+  // The `/api/memory/projects` endpoint returns one row per project
+  // that HAS memories. That row carries the canonical `project_id`
+  // (which the memory scopes use as `scope_id`) but NOT a
+  // human-readable name -- memory is a separate subsystem from the
+  // app's project catalog and does not own the display metadata.
+  //
+  // The canonical name source is the app-wide `useProjectStore`
+  // (Zustand) -- the same store `frontend/src/app/projects/page.tsx`
+  // uses for the project grid. We subscribe here and look up the
+  // name per project. This mapping is DISPLAY-ONLY: every scope
+  // reference, URL param, API call, and identity check still uses
+  // the immutable `project_id`.
+  //
+  // `loadProjects()` is idempotent (guarded by the store), so
+  // calling it here when the store is empty lazily hydrates the
+  // catalog on direct URL navigation to `/memory/browse` without
+  // requiring the user to visit `/projects` first.
+  const projectOrder = useProjectStore((s) => s.projectOrder);
+  const projectsById = useProjectStore((s) => s.projectsById);
+  const loadProjects = useProjectStore((s) => s.loadProjects);
+
+  useEffect(() => {
+    if (projectOrder.length === 0) {
+      void loadProjects();
+    }
+  }, [projectOrder.length, loadProjects]);
+
+  const projectNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const id of projectOrder) {
+      const name = projectsById[id]?.name;
+      if (typeof name === 'string' && name.trim()) {
+        map.set(id, name.trim());
+      }
+    }
+    return map;
+  }, [projectsById, projectOrder]);
 
   // Standalone chats are surfaced as Sessions in the sidebar. Their
   // memory scope is `chat:<chat_id>`. Project chats are deliberately
@@ -247,6 +302,192 @@ export default function MemoryBrowsePage() {
 
   const deleteMutation = useDeleteEntry();
   const promoteMutation = usePromoteEntry();
+
+  // ---- Bulk selection -------------------------------------------
+  //
+  // The list shows one scope at a time (selected via the sidebar),
+  // so every entry in `entries` shares the same `(scope_type,
+  // scope_id)` pair in practice. The handlers below enforce that
+  // invariant: a bulk action across multiple scopes is rejected
+  // with an error toast -- silently deleting across scopes would
+  // be a footgun (the user picked the scope via the sidebar and
+  // may not realize the filter changed underneath).
+  const queryClient = useQueryClient();
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkAction, setBulkAction] = useState<
+    { type: 'delete' } | null
+  >(null);
+  const [pendingBulkType, setPendingBulkType] = useState<
+    'archive' | 'delete' | null
+  >(null);
+
+  // Clear the selection whenever the scope or filters change. The
+  // visible list is the contract the user sees when they pressed
+  // "Select all", so changing that list must invalidate the
+  // selection -- otherwise a subsequent bulk action would target
+  // entries the user no longer sees.
+  //
+  // Declared AFTER the selection state because the dependency list
+  // and body reference `setSelectedIds` / `setBulkAction`, which
+  // must already be initialized. (TypeScript rejects a reference
+  // to a block-scoped `const` before its declaration even if the
+  // effect's body runs only after mount.)
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setBulkAction(null);
+  }, [
+    scopeString,
+    filters.status,
+    filters.memory_type,
+    filters.is_pinned,
+  ]);
+
+  const bulkScopeInfo = useMemo(() => {
+    const scopes = new Set<string>();
+    for (const entry of entries) {
+      if (selectedIds.has(entry.memory_id)) {
+        scopes.add(`${entry.scope_type}:${entry.scope_id}`);
+      }
+    }
+    if (scopes.size === 0) {
+      return { isMulti: false, label: '', scopes: [] as string[] };
+    }
+    if (scopes.size === 1) {
+      const single = [...scopes][0];
+      return { isMulti: false, label: single, scopes: [single] };
+    }
+    return {
+      isMulti: true,
+      label: `${scopes.size}`,
+      scopes: [...scopes],
+    };
+  }, [entries, selectedIds]);
+
+  function handleToggleSelection(memoryId: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(memoryId)) {
+        next.delete(memoryId);
+      } else {
+        next.add(memoryId);
+      }
+      return next;
+    });
+  }
+
+  function handleSelectAllOnPage() {
+    setSelectedIds(new Set(entries.map((e) => e.memory_id)));
+  }
+
+  function handleClearSelection() {
+    setSelectedIds(new Set());
+  }
+
+  /**
+   * Execute a bulk action (soft = archive, hard = permanent delete).
+   *
+   * Iterates `memoryClient.entries.delete` directly (NOT the
+   * `deleteMutation` hook) so we control invalidation: the hook
+   * invalidates on every successful call, producing N redundant
+   * cache invalidations for an N-entry bulk delete. Calling the
+   * client directly and invalidating once at the end keeps the
+   * cache coherent without the churn.
+   *
+   * Results are aggregated with `Promise.allSettled` so a single
+   * failure (e.g. a race where one entry was already deleted in
+   * another tab) does not abort the rest. The user sees the count
+   * that actually succeeded and the list refreshes to reflect
+   * reality.
+   */
+  async function runBulkAction(hard: boolean) {
+    const selected = entries.filter((e) => selectedIds.has(e.memory_id));
+    if (selected.length === 0) return;
+
+    if (bulkScopeInfo.isMulti) {
+      showToast.error(
+        t('browse.bulk.scopeMismatchTitle'),
+        t('browse.bulk.scopeMismatch'),
+      );
+      return;
+    }
+
+    setPendingBulkType(hard ? 'delete' : 'archive');
+    try {
+      const results = await Promise.allSettled(
+        selected.map((entry) =>
+          memoryClient.entries.delete({
+            memoryId: entry.memory_id,
+            scope_type: entry.scope_type,
+            scope_id: entry.scope_id,
+            hard,
+          }),
+        ),
+      );
+
+      const succeeded = new Set<string>();
+      const failures: Array<{ entry: MemoryEntry; error: unknown }> = [];
+      results.forEach((res, i) => {
+        if (res.status === 'fulfilled') {
+          succeeded.add(selected[i].memory_id);
+        } else {
+          failures.push({ entry: selected[i], error: res.reason });
+        }
+      });
+
+      // Keep only failures selected so the user can retry them.
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of succeeded) next.delete(id);
+        return next;
+      });
+
+      // Reset pagination and refresh from the server. The list
+      // hook's own effect will repopulate `entries` on the next
+      // successful fetch.
+      setOffset(0);
+      setEntries([]);
+      queryClient.invalidateQueries({
+        queryKey: memoryKeys.entries.lists(),
+      });
+      queryClient.invalidateQueries({
+        queryKey: memoryKeys.projects.list(),
+      });
+
+      const count = succeeded.size;
+      if (failures.length === 0) {
+        showToast.success(
+          hard
+            ? t('browse.bulk.deleteSuccessTitle')
+            : t('browse.bulk.archiveSuccessTitle'),
+          hard
+            ? t('browse.bulk.deleteSuccess', { count })
+            : t('browse.bulk.archiveSuccess', { count }),
+        );
+      } else {
+        showToast.error(
+          t('browse.bulk.partialFailureTitle'),
+          t('browse.bulk.partialFailure', {
+            failed: failures.length,
+            total: selected.length,
+          }),
+        );
+        for (const f of failures) {
+          console.error(
+            '[bulk] failed for entry %s:',
+            f.entry.memory_id,
+            f.error,
+          );
+        }
+      }
+    } finally {
+      setPendingBulkType(null);
+      setBulkAction(null);
+    }
+  }
+
+  async function handleBulkDeleteConfirm() {
+    await runBulkAction(true);
+  }
 
   // ---- Scope switching ------------------------------------------
   function pickScope(ref: MemoryScopeRef) {
@@ -470,18 +711,41 @@ export default function MemoryBrowsePage() {
               </p>
             ) : (
               <div className="space-y-0.5">
-                {projectScopes.map((ref) => (
-                  <ScopeButton
-                    key={ref.scope_id}
-                    active={
-                      activeScope?.scope_type === ref.scope_type &&
-                      activeScope.scope_id === ref.scope_id
-                    }
-                    onClick={() => pickScope(ref)}
-                    icon={FolderOpen}
-                    label={ref.scope_id}
-                  />
-                ))}
+                {projectScopes.map((ref) => {
+                  // Look up the display name. `undefined` here means
+                  // the catalog fetch has not resolved (or the
+                  // project was deleted between the two queries);
+                  // in that case we keep the id as the label so the
+                  // entry is still clickable and identifiable.
+                  const catalogName = projectNameById.get(ref.scope_id);
+                  const displayName = catalogName ?? ref.scope_id;
+                  // Show the id in `title` only when it differs from
+                  // the visible label -- this way, hovering reveals
+                  // the stable identifier for URL sharing or
+                  // debugging, but the tooltip never echoes the
+                  // visible text (which would be noise).
+                  const tooltip =
+                    displayName !== ref.scope_id ? ref.scope_id : undefined;
+                  return (
+                    <ScopeButton
+                      key={ref.scope_id}
+                      active={
+                        activeScope?.scope_type === ref.scope_type &&
+                        activeScope.scope_id === ref.scope_id
+                      }
+                      onClick={() => pickScope(ref)}
+                      icon={FolderOpen}
+                      label={displayName}
+                      title={tooltip}
+                      // Display names are prose, not code. Keep the
+                      // monospace styling only when we fall back to
+                      // showing the raw id (and on the Personal /
+                      // Sessions labels, which preserve the
+                      // pre-existing convention).
+                      monospace={catalogName === undefined}
+                    />
+                  );
+                })}
               </div>
             )}
           </SidebarCard>
@@ -535,6 +799,51 @@ export default function MemoryBrowsePage() {
           ) : (
             <>
               <EntryFilters orientation="horizontal" />
+
+              {/* Bulk-action toolbar (appears only when entries are selected) */}
+              {selectedIds.size > 0 && canWrite && (
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-primary/30 bg-primary/5 px-2 py-1.5">
+                  <span className="text-xs font-medium text-foreground">
+                    {t('browse.bulk.selected', {
+                      count: selectedIds.size,
+                    })}
+                  </span>
+                  <span className="text-[10px] font-mono text-muted-foreground">
+                    · {bulkScopeInfo.label}
+                  </span>
+                  <div className="ms-auto flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => void runBulkAction(false)}
+                      disabled={pendingBulkType !== null}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-card px-2 text-[11px] font-medium text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                      title={t('browse.bulk.archiveHint')}
+                    >
+                      <Archive size={11} aria-hidden="true" />
+                      {t('browse.bulk.archiveButton')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBulkAction({ type: 'delete' })}
+                      disabled={pendingBulkType !== null}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-destructive/40 bg-destructive/10 px-2 text-[11px] font-medium text-destructive hover:bg-destructive/20 disabled:cursor-not-allowed disabled:opacity-50"
+                      title={t('browse.bulk.deleteHint')}
+                    >
+                      <Trash2 size={11} aria-hidden="true" />
+                      {t('browse.bulk.deleteButton')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearSelection}
+                      disabled={pendingBulkType !== null}
+                      className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {t('common.clear')}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <EntryList
                 entries={entries}
                 isLoading={isLoading}
@@ -555,6 +864,21 @@ export default function MemoryBrowsePage() {
                   canWrite
                     ? (entry) => setPromotingEntry(entry)
                     : undefined
+                }
+                // Bulk selection -- shown only when the user can
+                // write. Read-only deployments get no checkboxes,
+                // matching the "disable, don't hide" rule from the
+                // spec: the actions do not exist, so the selection
+                // affordance does not either.
+                selectedIds={canWrite ? selectedIds : undefined}
+                onToggleSelection={
+                  canWrite ? handleToggleSelection : undefined
+                }
+                onSelectAllOnPage={
+                  canWrite ? handleSelectAllOnPage : undefined
+                }
+                onClearSelection={
+                  canWrite ? handleClearSelection : undefined
                 }
               />
             </>
@@ -616,6 +940,36 @@ export default function MemoryBrowsePage() {
         isPending={promoteMutation.isPending}
         onConfirm={handlePromoteConfirm}
       />
+
+      {/* Bulk hard delete confirmation.
+       *
+       * The `open` gate uses `bulkAction?.type === 'delete'` so
+       * the dialog is only rendered when the user explicitly
+       * clicked "Delete permanently". Archive does NOT go through
+       * this dialog -- it is reversible, so a single click is
+       * sufficient. The dialog itself enforces the type-to-confirm
+       * "DELETE" token, which is the guard against an accidental
+       * bulk wipe.
+       */}
+      <ConfirmDangerDialog
+        open={bulkAction?.type === 'delete'}
+        onOpenChange={(open) => {
+          if (!open) setBulkAction(null);
+        }}
+        title={t('browse.bulk.deleteTitle', {
+          count: selectedIds.size,
+        })}
+        description={t('browse.bulk.deleteDescription', {
+          count: selectedIds.size,
+          scope: bulkScopeInfo.label,
+        })}
+        confirmToken={HARD_DELETE_CONFIRM_TOKEN}
+        confirmLabel={t('browse.bulk.deleteConfirmButton', {
+          count: selectedIds.size,
+        })}
+        isPending={pendingBulkType === 'delete'}
+        onConfirm={handleBulkDeleteConfirm}
+      />
     </div>
   );
 }
@@ -657,6 +1011,20 @@ interface ScopeButtonProps {
   onClick: () => void;
   icon: React.ComponentType<{ size?: number; className?: string }>;
   label: string;
+  /**
+   * Optional hover tooltip. Used to surface the stable scope id
+   * when the visible `label` is a human-readable display name
+   * (e.g. a project's `name`). Ignored when omitted.
+   */
+  title?: string;
+  /**
+   * Whether to render the label in monospace. Defaults to `true`
+   * for backward compatibility -- ids and pre-existing labels
+   * (Personal, Sessions) all render in mono today. Callers
+   * displaying a PROJECT NAME should pass `false` because
+   * prose reads better in the proportional font.
+   */
+  monospace?: boolean;
 }
 
 function ScopeButton({
@@ -664,11 +1032,14 @@ function ScopeButton({
   onClick,
   icon: Icon,
   label,
+  title,
+  monospace = true,
 }: ScopeButtonProps) {
   return (
     <button
       type="button"
       onClick={onClick}
+      title={title}
       aria-current={active ? 'true' : undefined}
       className={cn(
         'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-start text-[11px] transition-colors',
@@ -679,7 +1050,9 @@ function ScopeButton({
       )}
     >
       <Icon size={11} aria-hidden="true" className="shrink-0" />
-      <span className="truncate font-mono">{label}</span>
+      <span className={cn('truncate', monospace && 'font-mono')}>
+        {label}
+      </span>
     </button>
   );
 }

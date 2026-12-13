@@ -123,8 +123,31 @@ export function ChatThread({
   // the same commit. `ChatContainer` is the only in-repo caller and
   // it passes the prop unconditionally.
   onRerunWithModel,
+  // Project identifier forwarded by `ChatContainer` from the route.
+  // Consumed by `UserMessageBubble` to choose the correct default
+  // write scope (`project:<id>` for project chats, `chat:<id>` for
+  // standalone chats). See `UserMessageBubbleProps.projectId` for
+  // the full rationale.
+  projectId,
 }: ChatThreadProps & {
   onRerunWithModel?: (message: string) => void;
+  /**
+   * Project identifier, when the active chat belongs to a project.
+   * Forwarded to `UserMessageBubble` so the "Save to memory" action
+   * writes to `project:<id>` (not `chat:<id>`) inside a project --
+   * mirroring the backend's `_derive_scope` contract and the
+   * per-turn retrieval scope set. Without this, a memory saved
+   * manually from a project chat would land in a scope that no
+   * reader can see.
+   *
+   * Declared via an intersection type rather than added to
+   * `ChatThreadProps` for the same compatibility reason documented
+   * on `onRerunWithModel` above: this feature ships without forcing
+   * every external ChatThread consumer to update in the same
+   * commit. `ChatContainer` is the only in-repo caller and passes
+   * the prop unconditionally.
+   */
+  projectId?: string;
 }) {
   // Two distinct provider values flow into this component:
   //
@@ -334,6 +357,7 @@ export function ChatThread({
               onCopy={copyText}
               onSelectFile={onSelectFile}
               chatId={chatId}
+              projectId={projectId}
             />
           </div>
         )}

@@ -51,40 +51,88 @@ router = APIRouter()
 def _get_memory_service():
     """Return the live ``MemoryService`` singleton, or ``None``.
 
-    The service is created by the application lifespan hook. This
-    helper tries several well-known import paths so that the router
-    does not hard-depend on any one of them; the deletion flow must
-    keep working even when the memory subsystem is temporarily
-    unavailable (e.g. test harnesses that wire only the chat engine).
+    The service is created by the application lifespan hook. The
+    canonical accessor lives in ``omweb.memory.__init__`` (NOT in
+    ``omweb.memory.manager.memory_service``, which only exposes the
+    ``MemoryService`` class itself).
 
     Returning ``None`` is treated by callers as "memory is not
     wired in this deployment" -- they log and continue with the
     file deletion. Returning a live service lets them try the
     purge and observe its success / failure explicitly.
     """
-    # Path 1: factory function (the canonical accessor in
-    # ``omweb.memory.manager.memory_service``).
     try:
-        from omweb.memory.manager.memory_service import (
-            get_memory_service,
-        )
+        from omweb.memory import get_memory_service
         svc = get_memory_service()
         if svc is not None:
             return svc
     except (ImportError, RuntimeError, AttributeError):
         pass
 
-    # Path 2: module-level singleton (some deployments export
-    # the instance directly instead of a getter).
-    try:
-        from omweb.memory.manager.memory_service import (
-            memory_service,
-        )
-        return memory_service
-    except (ImportError, AttributeError):
-        pass
-
     return None
+
+
+async def _purge_project_memory(project_id: str) -> None:
+    """Purge project-scoped memory before deleting the project files.
+
+    Called from ``delete_project``. Mirrors ``_purge_chat_memory``'s
+    fail-closed contract: when the provider is open but the purge
+    raises, the project deletion is aborted so that no orphaned
+    ``project:<id>`` memories survive.
+    """
+    from peldrun.memory.domain.enums import MemoryScope
+    from peldrun.memory.domain.errors import MemoryUnavailableError
+
+    mem_svc = _get_memory_service()
+    if mem_svc is None:
+        logger.debug(
+            "Project delete: memory service not wired; skipping "
+            "project-scoped memory purge for project %r.",
+            project_id,
+        )
+        return
+
+    try:
+        provider_open = await mem_svc.provider.is_open()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Project delete: could not inspect provider state for "
+            "project %r; skipping purge. Reason: %s",
+            project_id, exc,
+        )
+        return
+
+    if not provider_open:
+        logger.debug(
+            "Project delete: provider not open; skipping purge "
+            "for project %r.",
+            project_id,
+        )
+        return
+
+    try:
+        purged = await mem_svc.purge_scope(
+            MemoryScope.PROJECT, project_id,
+        )
+        logger.info(
+            "Project delete: purged %d memory ent(ies) for "
+            "project %r.",
+            purged, project_id,
+        )
+    except MemoryUnavailableError as exc:
+        logger.error(
+            "Project delete: memory purge failed for project "
+            "%r; aborting project deletion. Cause: %s",
+            project_id, exc, exc_info=True,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"Failed to purge memory for project "
+                f"'{project_id}'. The project was NOT deleted to "
+                f"prevent orphaned memories. Please retry."
+            ),
+        ) from exc
 
 
 async def _purge_chat_memory(chat_id: str) -> None:
@@ -392,6 +440,12 @@ async def delete_project(project_id: str):
                 f"Stop the run or wait for it to complete before deleting."
             ),
         )
+
+    # Purge project-scoped memory BEFORE removing the project
+    # files. Fail-closed: if the purge fails while memory is
+    # enabled, the deletion is aborted so no orphaned
+    # ``project:<id>`` memories survive.
+    await _purge_project_memory(project_id)
 
     project_manager.delete_project(project_id)
     return {"status": "ok", "message": f"Project {project_id} deleted"}

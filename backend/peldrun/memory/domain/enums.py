@@ -236,6 +236,23 @@ class MemorySourceType(str, Enum):
     """Produced automatically by the post-run extraction pipeline.
 
     Lowest trust; typically requires a minimum confidence score.
+    Writes ONLY to chat: or project: scopes. Cannot write to
+    user: scope without explicit classification.
+    """
+
+    EXTRACTION_INFERRED_USER = "extraction_inferred_user"
+    """Auto-extraction classified as personal with high confidence.
+
+    May write to user: scope ONLY when the following metadata is
+    present in classification_metadata_json:
+      - scope_confidence >= settings.personal_confidence_threshold
+      - pattern_validated == True
+      - auto_saved == True
+
+    This is DISTINCT from EXPLICIT_USER because the user did not
+    say "remember this" -- the LLM inferred it. Different trust
+    level, different audit trail. Enforced by
+    MemoryWritePipeline._enforce_user_scope_ownership.
     """
 
     @property
@@ -262,6 +279,7 @@ class MemorySourceType(str, Enum):
 _AUTOMATIC_SOURCES: Final[frozenset[MemorySourceType]] = frozenset(
     {
         MemorySourceType.EXTRACTION,
+        MemorySourceType.EXTRACTION_INFERRED_USER,
         MemorySourceType.IMPORT,
     }
 )

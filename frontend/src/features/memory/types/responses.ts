@@ -161,27 +161,40 @@ export interface SettingsUpdateResponse extends MemoryOkEnvelope {
 /**
  * Response of ``GET /api/memory/settings/projects/{project_id}``.
  *
- * Two representations of the same project's configuration:
+ * Three representations of the same project's configuration:
  *
- *   * ``effective`` -- the merged result of global settings +
- *     this project's override. This is what the memory subsystem
- *     ACTUALLY uses for this project.
+ *   * ``base``      -- the PURE GLOBAL settings (with
+ *                       ``project_overrides`` stripped, since
+ *                       that map is not part of what any single
+ *                       caller edits for a project).
  *
- *   * ``override``  -- the raw override object. MAY be the full
- *     settings shape (with defaults filled in) OR only the
- *     explicitly-set delta -- the backend's behavior depends on
- *     how it internally stores the override. ``{}`` when the
- *     project has no override.
+ *   * ``effective`` -- the merged result of ``base`` + this
+ *                       project's override. This is what the
+ *                       memory subsystem ACTUALLY uses for this
+ *                       project.
+ *
+ *   * ``override``  -- the DELTA only: exactly the fields the
+ *                       operator explicitly set for this project,
+ *                       with un-set fields omitted. ``{}`` when
+ *                       the project has no override.
  *
  * Do NOT read ``override`` directly to determine "what fields did
- * the user customize?". Use ``computeEffectiveOverride`` from
- * ``settings.ts`` -- it compares ``override`` against ``effective``
- * and returns only the truly-different fields, which is what the
- * UI needs to render the "customize this project" form correctly.
+ * the user customize?". Use ``computeEffectiveOverride(base,
+ * override)`` from ``settings.ts`` -- comparing the DELTA against
+ * the PURE-GLOBAL base yields the same set of fields, but the
+ * helper also handles the edge cases (nested ``token_budget``,
+ * ``embedding.model_key`` being nullable, etc.).
+ *
+ * IMPORTANT: comparison MUST be against ``base`` (not
+ * ``effective``). ``effective`` already contains the override
+ * merged in, so comparing against it produces an empty delta for
+ * every field the override matches -- which is "everything" by
+ * construction, hiding the user's actual customizations.
  */
 export interface ProjectSettingsGetResponse extends MemoryOkEnvelope {
   operation: 'project_settings_get';
   project_id: string;
+  base: MemorySettings;
   effective: MemorySettings;
   override: MemorySettingsOverlay;
 }
@@ -194,29 +207,55 @@ export interface ProjectSettingsGetResponse extends MemoryOkEnvelope {
  * with an existing override, read it first with a GET, edit, and
  * PUT back -- the backend has no PATCH for project settings.
  *
- * The response carries the freshly-computed ``effective`` (the
- * backend does not echo the override itself, because the caller
- * already knows what it just sent). This is sufficient for
- * optimistic UI: replace the local effective snapshot with this
- * value, done.
+ * The response carries the full post-write state so the caller
+ * can update its cache atomically without a follow-up GET:
+ *
+ *   * ``base``      -- pure global settings (unchanged by this
+ *                       PUT; included for symmetry with GET).
+ *   * ``effective`` -- freshly-computed base + override merge.
+ *   * ``override``  -- the DELTA that was just stored, echoed
+ *                       in the same shape the caller sent.
+ *
+ * ``applied_fields`` lists the top-level fields present in the
+ * request body (sorted). It is a list of WHAT the caller touched,
+ * NOT a diff against prior state -- a value sent as
+ * ``same-as-before`` still appears here.
  */
 export interface ProjectSettingsPutResponse extends MemoryOkEnvelope {
   operation: 'project_settings_put';
   project_id: string;
   applied_fields: string[];
+  base: MemorySettings;
   effective: MemorySettings;
+  override: MemorySettingsOverlay;
 }
 
 /**
  * Response of ``DELETE /api/memory/settings/projects/{project_id}``.
  *
  * Idempotent: deleting an override that does not exist returns
- * 200 with ``effective`` equal to the global settings.
+ * 200 with ``effective`` equal to the global settings and an
+ * empty ``override``.
+ *
+ * After a successful delete:
+ *
+ *   * ``base``      -- pure global settings (unchanged).
+ *   * ``effective`` -- equals ``base`` (nothing else to merge
+ *                       in).
+ *   * ``override``  -- always ``{}`` (the delta is gone).
+ *
+ * Echoing the shapes lets the caller's `computeEffectiveOverride`
+ * logic in `ProjectOverrideForm` re-run against the response
+ * without branching on "is this a delete response?" -- the same
+ * `computeEffectiveOverride(base, override)` call returns `{}`,
+ * which is precisely "no customization".
  */
 export interface ProjectSettingsDeleteResponse extends MemoryOkEnvelope {
   operation: 'project_settings_delete';
   project_id: string;
+  base: MemorySettings;
   effective: MemorySettings;
+  override: MemorySettingsOverlay;
 }
 
 // ---------------------------------------------------------------------------

@@ -182,6 +182,7 @@ from peldrun.memory.domain import (
     MemoryContext,
     MemoryMode,
     MemoryProvider,
+    MemoryScope,
     MemorySettings,
     default_settings,
 )
@@ -492,6 +493,68 @@ class MemoryService(
         if pid is None:
             return None
         return (pid, mid)
+
+    # ------------------------------------------------------------------
+    # Purge operations
+    # ------------------------------------------------------------------
+
+    async def purge_scope(
+        self,
+        scope_type: "MemoryScope",
+        scope_id: str,
+    ) -> int:
+        """Permanently delete all memories in the given scope.
+
+        Used by deletion endpoints:
+          - ``delete_single_chat`` -> purge_scope(CHAT, chat_id)
+          - ``delete_project``     -> purge_scope(PROJECT, project_id)
+          - admin cleanup          -> purge_scope(...)
+
+        Returns
+        -------
+        int
+            Number of rows deleted. Zero when the provider is
+            Null (memory disabled) or the scope had no memories.
+
+        Raises
+        ------
+        RuntimeError
+            When the service is not initialized.
+        MemoryUnavailableError
+            When the provider is open but the SQL delete fails.
+            The caller is expected to abort the surrounding
+            file deletion so memory stays consistent with disk
+            state (fail-closed).
+        """
+        if not self._initialized:
+            raise RuntimeError(
+                "MemoryService is not initialized; cannot purge "
+                "scope."
+            )
+        if not self._lifecycle.is_ready:
+            return 0
+
+        provider = self.provider
+        if provider is None:
+            return 0
+
+        purge_method = getattr(provider, "purge_scope", None)
+        if purge_method is None:
+            logger.warning(
+                "MemoryService.purge_scope: provider %r does not "
+                "implement purge_scope; returning 0 without "
+                "purging.",
+                type(provider).__name__,
+            )
+            return 0
+
+        deleted = await purge_method(scope_type, scope_id)
+        logger.info(
+            "MemoryService.purge_scope: deleted %d ent(ies) from "
+            "%s:%s.",
+            deleted, scope_type.value, scope_id,
+        )
+        return int(deleted)
 
 
 __all__ = ["MemoryService"]

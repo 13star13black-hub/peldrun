@@ -397,11 +397,47 @@ class ExtractionRuntimeMixin:
                 5,
             )
         )
+
+        # ------------------------------------------------------------------
+        # Build the MemoryScopePolicy that decides each candidate's
+        # target scope. The policy implements the 5-gate PERSONAL
+        # check (feature enabled, per-chat opt-out, confidence
+        # threshold, pattern validation, USER-scope construction).
+        # It reads its settings from the CURRENT MemoryAISettings,
+        # so PATCH /api/memory/settings + reload_settings takes
+        # effect for the NEXT job without a worker restart.
+        # ------------------------------------------------------------------
+        from omweb.memory.policies.scope_policy import (
+            MemoryScopePolicy,
+            PolicySettings,
+        )
+
+        policy_settings = PolicySettings(
+            allow_auto_personal_memory=bool(
+                getattr(settings, "allow_auto_personal_memory", True)
+            ),
+            personal_confidence_threshold=float(
+                getattr(settings, "personal_confidence_threshold", 0.85)
+            ),
+            personal_extraction_pattern_check=bool(
+                getattr(settings, "personal_extraction_pattern_check", True)
+            ),
+            user_scope_in_projects=(
+                getattr(
+                    self._lifecycle.settings,
+                    "user_scope_in_projects",
+                    "inherit",
+                ) == "inherit"
+            ),
+        )
+        scope_policy = MemoryScopePolicy(settings=policy_settings)
+
         worker = MemoryExtractionWorker(
             outbox,
             scanner=scanner,
             orchestrator=orchestrator,
             write_pipeline_provider=_write_pipeline_provider,
+            scope_policy=scope_policy,
             heartbeat_interval_seconds=heartbeat_seconds,
         )
         # ------------------------------------------------------------------

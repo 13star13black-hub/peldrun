@@ -2,11 +2,13 @@
 
 'use client';
 
+import { useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { useTranslation } from 'react-i18next';
 import { FolderOpen, RefreshCw } from 'lucide-react';
 
 import { useProjectsList } from '../../../features/memory/api/queries';
+import { useProjectStore } from '@/stores/project-store';
 import { ProjectCard } from '../../../features/memory/components/ProjectCard';
 import { EmptyState } from '../../../features/memory/components/EmptyState';
 import { MemoryBanner } from '../../../features/memory/components/MemoryBanner';
@@ -14,6 +16,32 @@ import { MemoryBanner } from '../../../features/memory/components/MemoryBanner';
 export default function ProjectsListPage() {
   const { t } = useTranslation('memory');
   const projectsQuery = useProjectsList();
+
+  // Display-name lookup. Same pattern as `/memory/browse`'s sidebar:
+  // the memory endpoint returns `project_id` (the immutable scope id)
+  // and the app-wide catalog provides the human-readable name. The
+  // URL, React key, and every API call continue to use
+  // `project.project_id` -- only the VISIBLE label changes.
+  const projectOrder = useProjectStore((s) => s.projectOrder);
+  const projectsById = useProjectStore((s) => s.projectsById);
+  const loadProjects = useProjectStore((s) => s.loadProjects);
+
+  useEffect(() => {
+    if (projectOrder.length === 0) {
+      void loadProjects();
+    }
+  }, [projectOrder.length, loadProjects]);
+
+  const projectNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const id of projectOrder) {
+      const name = projectsById[id]?.name;
+      if (typeof name === 'string' && name.trim()) {
+        map.set(id, name.trim());
+      }
+    }
+    return map;
+  }, [projectsById, projectOrder]);
 
   return (
     <div className="space-y-6">
@@ -76,7 +104,13 @@ export default function ProjectsListPage() {
               href={`/memory/projects/${encodeURIComponent(project.project_id)}`}
               className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
             >
-              <ProjectCard project={project} />
+              <ProjectCard
+                project={project}
+                displayName={
+                  projectNameById.get(project.project_id) ??
+                  project.project_id
+                }
+              />
             </Link>
           ))}
         </div>

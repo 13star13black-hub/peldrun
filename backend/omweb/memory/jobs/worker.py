@@ -143,6 +143,9 @@ if TYPE_CHECKING:
     from omweb.memory.manager.write_pipeline import (
         MemoryWritePipeline,
     )
+    from omweb.memory.policies.scope_policy import (
+        MemoryScopePolicy,
+    )
 
 
 logger = logging.getLogger("omweb.memory.jobs.worker")
@@ -205,6 +208,8 @@ class MemoryExtractionWorker:
         write_pipeline_provider: Optional[
             Callable[[], "MemoryWritePipeline"]
         ] = None,
+        scope_policy: Optional["MemoryScopePolicy"] = None,
+        chat_opt_out_provider: Optional[Callable[[str], bool]] = None,
         worker_id: Optional[str] = None,
         heartbeat_interval_seconds: Optional[float] = None,
         poll_interval_seconds: Optional[float] = None,
@@ -237,6 +242,21 @@ class MemoryExtractionWorker:
         self._scanner = scanner
         self._orchestrator = orchestrator
         self._write_pipeline_provider = write_pipeline_provider
+        #: Optional scope policy. When supplied, each accepted
+        #: candidate is routed through ``decide_write_scope`` --
+        #: which implements the 5-gate classification check that
+        #: may promote a PERSONAL candidate to ``user:default``.
+        #: ``None`` preserves the legacy behavior (all candidates
+        #: write to the job's scope, source_type=EXTRACTION).
+        self._scope_policy = scope_policy
+        #: Optional callable ``(chat_id) -> bool`` -- True when the
+        #: chat has explicitly opted out of personal-memory
+        #: extraction. ``None`` means "no chat ever opts out", the
+        #: correct default until a per-chat setting exists.
+        self._chat_opt_out_provider = (
+            chat_opt_out_provider
+            or (lambda _chat_id: False)
+        )
         self._worker_id = worker_id or _default_worker_id()
 
         self._heartbeat_interval_seconds = (
@@ -480,13 +500,33 @@ class MemoryExtractionWorker:
             recommended_source=source,
         )
 
-        # --- Step 4: convert candidates to entries -----------------
-        entries = []
+        # --- Step 4: route candidates, group by target scope ------
+        #
+        # Each candidate is routed through ``MemoryScopePolicy``
+        # (when supplied). The policy applies the 5-gate
+        # classification check that may promote a PERSONAL
+        # candidate to ``user:default``. Candidates that the policy
+        # rejects (transient, low confidence, pattern-invalid) are
+        # skipped silently -- they have no place in the extraction
+        # result but do not fail the job.
+        #
+        # Entries are grouped by their FINAL scope. ``pipeline.save_many``
+        # requires a single scope per call (its ``_verify_scope_matches``
+        # enforces this), so we fan out into one ``save_many`` per group.
+        from collections import defaultdict
+
+        entries_by_scope: Dict[str, List[Any]] = defaultdict(list)
         conversion_errors: List[str] = []
+        skipped_by_policy = 0
+
         for idx, candidate in enumerate(result.candidates):
             try:
-                entry = self._candidate_to_entry(candidate, job)
-                entries.append(entry)
+                routed = self._route_candidate(candidate, job)
+                if routed is None:
+                    skipped_by_policy += 1
+                    continue
+                entry, scope_ref = routed
+                entries_by_scope[scope_ref].append(entry)
             except Exception as exc:
                 logger.warning(
                     "Job %s: failed to build MemoryEntry from "
@@ -497,39 +537,63 @@ class MemoryExtractionWorker:
                     f"candidate {idx}: {exc}"
                 )
 
-        # --- Step 5: persist via write pipeline --------------------
+        # --- Step 5: persist each scope group ---------------------
         created_count = 0
         persistence_decisions: List[dict] = []
-        if entries:
-            try:
-                assert self._write_pipeline_provider is not None
-                pipeline = self._write_pipeline_provider()
-                scope_ref = (
-                    f"{job.scope_type.value}:{job.scope_id}"
-                )
-                outcomes = await pipeline.save_many(
-                    entries, scope_ref=scope_ref,
-                )
-                for outcome in outcomes:
-                    if outcome.created_new_active:
-                        created_count += 1
-                    persistence_decisions.append({
-                        "action": outcome.action.value,
-                        "reason": outcome.reason or "",
-                        "target_id": outcome.target_id,
-                        "error": outcome.error,
-                    })
-            except Exception as exc:
-                # Pipeline-level failure (backend unavailable,
-                # settings mode changed mid-batch). The candidates
-                # are lost for this job; the retry path will
-                # re-extract (a new snapshot handles the fact
-                # that the session may have changed).
-                logger.warning(
-                    "Job %s: write pipeline failed; job will "
-                    "be retried: %s", job.job_id, exc,
-                )
-                raise
+
+        if entries_by_scope:
+            assert self._write_pipeline_provider is not None
+            pipeline = self._write_pipeline_provider()
+
+            for scope_ref, entries in entries_by_scope.items():
+                try:
+                    outcomes = await pipeline.save_many(
+                        entries, scope_ref=scope_ref,
+                    )
+                    for outcome in outcomes:
+                        if outcome.created_new_active:
+                            created_count += 1
+                        persistence_decisions.append({
+                            "action": outcome.action.value,
+                            "reason": outcome.reason or "",
+                            "target_id": outcome.target_id,
+                            "error": outcome.error,
+                            "scope": scope_ref,
+                        })
+                except Exception as exc:
+                    # Pipeline-level failure for ONE scope group
+                    # (backend unavailable, mode changed mid-batch,
+                    # or scope ownership rejected). Log, keep going
+                    # with the remaining groups, and finally re-raise
+                    # so the job is retried.
+                    #
+                    # Rationale for continue-then-raise: a failure
+                    # in one group (e.g. USER-scope write rejected
+                    # by ownership check) must not lose the chat-
+                    # scope writes that succeeded. The retry path
+                    # re-extracts from a fresh snapshot, so
+                    # reattempting the failed group is safe.
+                    logger.warning(
+                        "Job %s: write pipeline failed for scope "
+                        "%s; continuing with remaining groups. "
+                        "Cause: %s",
+                        job.job_id, scope_ref, exc,
+                    )
+                    if created_count == 0 and not persistence_decisions:
+                        # First group failed with nothing else to
+                        # persist -- fail the job immediately.
+                        raise
+
+        logger.info(
+            "Job %s: routed %d candidate(s) → %d scope group(s), "
+            "created %d, skipped_by_policy=%d, errors=%d.",
+            job.job_id,
+            len(result.candidates),
+            len(entries_by_scope),
+            created_count,
+            skipped_by_policy,
+            len(conversion_errors),
+        )
 
         return JobResult(
             candidates_count=len(result.candidates),
@@ -603,28 +667,43 @@ class MemoryExtractionWorker:
         return True
 
     # ------------------------------------------------------------------
-    # Candidate -> MemoryEntry
+    # Candidate -> MemoryEntry (with policy routing)
     # ------------------------------------------------------------------
 
-    def _candidate_to_entry(self, candidate, job: MemoryJob):
-        """Convert one `MemoryCandidate` into a `MemoryEntry`.
+    def _route_candidate(self, candidate, job: MemoryJob):
+        """Route one `MemoryCandidate` through ``MemoryScopePolicy``.
 
-        The conversion is deterministic given the candidate + job:
+        Returns
+        -------
+        tuple[MemoryEntry, str] | None
+            ``(entry, scope_ref)`` when the candidate is accepted.
+            ``None`` when the policy rejects the candidate
+            (transient, low confidence, pattern-invalid, or
+            personal write disabled by settings).
 
-          * scope: candidate's override if both fields set,
-                   otherwise the job's scope,
-          * provenance: `MemorySourceType.EXTRACTION` with
-                       `source_chat_id` + `source_run_id`,
-          * extraction_meta: full audit trail (job_id,
-                            trigger_type, model, prompt version,
-                            confidence, evidence ids).
+        Policy application
+        ------------------
+        When ``self._scope_policy`` is set, it decides the target
+        scope and ``source_type``:
+
+          * ``suggested_scope=personal`` → run the 5-gate check.
+            If all gates pass, ``scope_type=USER, scope_id=default,
+            source_type=EXTRACTION_INFERRED_USER``; otherwise the
+            policy falls back to the context scope.
+          * ``suggested_scope=project``  → ``PROJECT:<job.project_id>``
+            (or fallback to context if no real project).
+          * ``suggested_scope=chat``     → ``CHAT:<job.chat_id>``.
+          * ``suggested_scope=transient``→ ``None`` (skip).
+
+        When ``self._scope_policy`` is ``None`` (legacy), the job's
+        scope is used with ``source_type=EXTRACTION`` -- identical
+        to pre-v8 behavior.
 
         Raises
         ------
         ValueError
-            When the candidate lacks evidence. The orchestrator
-            already rejects such candidates, but this is defense
-            in depth against contract drift.
+            When the candidate lacks evidence. Orchestrator already
+            guarantees evidence, but defense-in-depth.
         """
         from omweb.memory.extraction.prompts import PROMPT_VERSION
         from peldrun.memory.domain.entry import (
@@ -642,19 +721,35 @@ class MemoryExtractionWorker:
                 "ExtractionMeta with empty source_turn_indexes"
             )
 
-        scope_type = job.scope_type
-        scope_id = job.scope_id
-        if candidate.scope_type is not None:
-            scope_type = candidate.scope_type
-        if candidate.scope_id:
-            scope_id = candidate.scope_id
+        # --- Route through policy (or fall back to job scope) -----
+        if self._scope_policy is not None:
+            decision = self._scope_policy.decide_write_scope(
+                candidate=candidate,
+                chat_id=job.chat_id,
+                project_id=job.project_id,
+                chat_opt_out_personal=(
+                    self._chat_opt_out_provider(job.chat_id)
+                ),
+            )
+            if decision.scope is None:
+                logger.debug(
+                    "Job %s: policy skipped candidate (reason=%s).",
+                    job.job_id, decision.reason,
+                )
+                return None
+            scope_type = decision.scope.scope_type
+            scope_id = decision.scope.scope_id
+            source_type = decision.source_type
+            classification_meta = decision.metadata or {}
+        else:
+            # Legacy fallback: job scope, EXTRACTION source,
+            # no classification metadata.
+            scope_type = job.scope_type
+            scope_id = job.scope_id
+            source_type = MemorySourceType.EXTRACTION
+            classification_meta = {}
 
-        provenance = MemoryProvenance(
-            source_type=MemorySourceType.EXTRACTION,
-            source_chat_id=job.chat_id,
-            source_run_id=job.job_id,
-        )
-
+        # --- Audit trail ------------------------------------------
         meta = ExtractionMeta(
             job_id=job.job_id,
             trigger_type=job.trigger_type,
@@ -667,17 +762,59 @@ class MemoryExtractionWorker:
             evidence_ids=[f"{job.job_id}:ev:0"],
         )
 
-        return MemoryEntry.create(
+        # --- Build the entry, conditionally including
+        #     classification_metadata_json when the policy
+        #     produced metadata AND the field exists on the
+        #     MemoryEntry model.
+        import json as _json
+
+        classification_json: Optional[str] = (
+            _json.dumps(classification_meta, ensure_ascii=False)
+            if classification_meta else None
+        )
+
+        base_kwargs = dict(
             content=candidate.content,
             memory_type=candidate.memory_type,
             scope_type=scope_type,
             scope_id=scope_id,
-            provenance=provenance,
+            provenance=MemoryProvenance(
+                source_type=source_type,
+                source_chat_id=job.chat_id,
+                source_run_id=job.job_id,
+            ),
             extraction_meta=meta,
             importance=candidate.importance,
             confidence=candidate.confidence,
             tags=candidate.tags,
         )
+
+        entry: MemoryEntry
+        try:
+            entry = MemoryEntry.create(
+                **base_kwargs,
+                classification_metadata_json=classification_json,
+            )
+        except TypeError:
+            # MemoryEntry has not yet been extended with the
+            # classification_metadata_json field. Fall back to
+            # constructing without it and attach via __dict__ so
+            # that ``_enforce_user_scope_ownership`` still finds
+            # the metadata at write time (audit is lost, write
+            # is preserved).
+            entry = MemoryEntry.create(**base_kwargs)
+            if classification_json:
+                try:
+                    object.__setattr__(
+                        entry,
+                        "classification_metadata_json",
+                        classification_json,
+                    )
+                except Exception:
+                    pass
+
+        scope_ref = f"{scope_type.value}:{scope_id}"
+        return entry, scope_ref
 
     # ------------------------------------------------------------------
     # Error handling

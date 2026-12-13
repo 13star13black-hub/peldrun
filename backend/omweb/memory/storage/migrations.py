@@ -95,7 +95,7 @@ logger = logging.getLogger("omweb.memory.storage.migrations")
 # ---------------------------------------------------------------------------
 
 
-CURRENT_VERSION: int = 7
+CURRENT_VERSION: int = 8
 """Highest schema version this module knows how to produce.
 
 Bump only when adding a new migration. Every bump must be paired
@@ -1033,6 +1033,52 @@ def _apply_v7(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+# ---------------------------------------------------------------------------
+# DDL -- v8 (classification metadata for PERSONAL routing)
+# ---------------------------------------------------------------------------
+#
+# v8 adds a single nullable TEXT column to `memories` that stores
+# JSON metadata produced by the classification pipeline:
+#
+#   { "suggested_scope": "personal",
+#     "scope_confidence": 0.95,
+#     "is_about_user": true,
+#     "pattern_validated": true,
+#     "auto_saved": true,
+#     "reasoning": "..." }
+#
+# The write pipeline reads this field to enforce that only
+# high-confidence, pattern-validated candidates may write to
+# `user:default` via the EXTRACTION_INFERRED_USER source type.
+#
+# Additive and idempotent. No FTS impact (this column is not in
+# the FTS index). No index needed: the field is read by memory_id,
+# which is already unique.
+
+_V8_CLASSIFICATION_METADATA_DDL: str = """
+ALTER TABLE memories
+ADD COLUMN classification_metadata_json TEXT DEFAULT NULL;
+"""
+
+
+def _apply_v8(conn: sqlite3.Connection) -> None:
+    """Apply the classification metadata column (v8).
+
+    Idempotent: guarded by ``_column_exists``. No triggers, no
+    indexes, no data migration -- this column is read by the
+    write pipeline on a per-candidate basis.
+
+    Existing rows get NULL, which is safe: the write pipeline
+    only inspects this field for EXTRACTION_INFERRED_USER
+    entries. All pre-v8 rows use source_type=EXTRACTION or
+    EXPLICIT_USER, which bypass the classification check.
+    """
+    if not _column_exists(
+        conn, "memories", "classification_metadata_json",
+    ):
+        conn.executescript(_V8_CLASSIFICATION_METADATA_DDL)
+
+
 _MIGRATIONS: List[Tuple[int, Any]] = [
     (1, _apply_v1),
     (2, _apply_v2),
@@ -1041,6 +1087,7 @@ _MIGRATIONS: List[Tuple[int, Any]] = [
     (5, _apply_v5),
     (6, _apply_v6),
     (7, _apply_v7),
+    (8, _apply_v8),
 ]
 
 

@@ -145,6 +145,15 @@ export interface MemoryTokenBudget {
  * routing both through this shared shape keeps the helpers
  * usable from either. TS structural typing makes the
  * assignment free -- no runtime cast, no wrapper.
+ *
+ * ALSO used as the type of the ``override`` field in
+ * ``ProjectSettingsGetResponse`` / ``ProjectSettingsPutResponse``
+ * / ``ProjectSettingsDeleteResponse``. The backend serializes
+ * project overrides with ``exclude_unset=True``, so the wire
+ * shape is ALWAYS a delta -- never a full ``MemorySettings`` with
+ * defaults filled in. This aligns the response type with what
+ * the backend actually sends (and with what the frontend
+ * mutations already send on the way IN).
  */
 export interface MemorySettingsOverlay {
   mode?: MemoryMode;

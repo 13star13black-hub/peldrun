@@ -115,7 +115,14 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from peldrun.memory.domain.enums import MemoryMode
 
@@ -521,6 +528,44 @@ class MemoryAISettings(BaseModel):
             "Batching is cheaper (1 LLM call instead of N) but "
             "delays per-turn visibility. Only consulted when "
             "the trigger is 'after_turn' or 'both'."
+        ),
+    )
+
+    # ------------------------- personal memory classification -------------
+
+    allow_auto_personal_memory: bool = Field(
+        default=True,
+        description=(
+            "Allow the extraction pipeline to write PERSONAL "
+            "memories to user:default scope when the LLM "
+            "classifies a candidate as personal AND the "
+            "confidence threshold is met. When False, personal "
+            "candidates fall back to context scope (chat or "
+            "project). See MemoryScopePolicy._personal_decision."
+        ),
+    )
+    personal_confidence_threshold: float = Field(
+        default=0.85,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Minimum LLM-reported scope_confidence for a "
+            "PERSONAL candidate to be auto-saved to user:default. "
+            "Candidates below this threshold fall back to "
+            "context scope. 0.85 is a conservative default: the "
+            "LLM must be fairly certain the fact is about the "
+            "user (not the project)."
+        ),
+    )
+    personal_extraction_pattern_check: bool = Field(
+        default=True,
+        description=(
+            "Apply the deterministic PatternValidator to "
+            "PERSONAL candidates before allowing them to write "
+            "to user:default. Disabling this weakens the "
+            "safety net against LLM misclassification of "
+            "project content as personal. Recommended: keep "
+            "True unless troubleshooting."
         ),
     )
 
@@ -1492,6 +1537,51 @@ class MemorySettings(BaseModel):
                 f"of shared project configuration templates"
             )
         return v
+
+    @field_serializer("project_overrides")
+    def _serialize_overrides_as_delta(
+        self,
+        value: Dict[str, "MemorySettings"],
+    ) -> Dict[str, Dict[str, Any]]:
+        """Serialize each override as a DELTA (only set fields).
+
+        WHY THIS MATTERS
+        ----------------
+        A ``MemorySettings`` override carries BOTH its explicitly-
+        set fields AND a full set of defaults for the ones the
+        operator did not touch. ``model_dump()`` without
+        ``exclude_unset=True`` would serialize every field of
+        every override -- padding the settings file with hundreds
+        of lines per project AND, more importantly, silently
+        corrupting the merge on reload:
+
+          * Disk has   ``{"mode": "read_write"}`` (default)
+                       for a project override.
+          * Reload sets ``model_fields_set`` for EVERY field
+            (because the JSON literally contains every field).
+          * ``effective_for_project`` then applies the
+            override's default ``mode`` OVER the global
+            ``mode`` -- wiping a global customization.
+
+        With this serializer, only explicitly-set fields reach
+        disk. On reload, ``model_fields_set`` correctly reflects
+        what the operator set, and the delta merge in
+        ``effective_for_project`` preserves inherited values.
+
+        The excluded ``project_overrides`` key is defense-in-
+        depth: it can never legitimately appear inside an
+        override, but excluding it makes a hand-edited JSON file
+        that accidentally contains one fail differently (silently
+        dropped) rather than corrupting ``with_project_override``.
+        """
+        return {
+            project_id: override.model_dump(
+                mode="json",
+                exclude_unset=True,
+                exclude={"project_overrides"},
+            )
+            for project_id, override in value.items()
+        }
 
     # ------------------------- project resolution --------------------------
 

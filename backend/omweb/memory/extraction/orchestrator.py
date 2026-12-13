@@ -105,6 +105,7 @@ from omweb.memory.extraction.contracts import (
     ExtractionResult,
     MemoryCandidate,
 )
+from peldrun.memory.domain.suggested_scope import SuggestedScope
 from omweb.memory.extraction.data_minimizer import MemoryDataMinimizer
 from omweb.memory.extraction.gateway import (
     LLMParseError,
@@ -738,6 +739,24 @@ class ExtractionOrchestrator:
                     str(exc)[:200],
                 )
 
+        # --- Parse classification fields --------------------------
+        suggested_raw = str(
+            raw.get("suggested_scope") or "chat"
+        ).strip().lower()
+        try:
+            suggested_scope = SuggestedScope(suggested_raw)
+        except ValueError:
+            suggested_scope = SuggestedScope.CHAT
+
+        try:
+            scope_confidence = float(raw.get("scope_confidence") or 0.0)
+        except (TypeError, ValueError):
+            scope_confidence = 0.0
+        scope_confidence = max(0.0, min(1.0, scope_confidence))
+
+        is_about_user = bool(raw.get("is_about_user", False))
+        reasoning = str(raw.get("reasoning") or "").strip()[:1000]
+
         # --- Build MemoryCandidate --------------------------------
         try:
             candidate = MemoryCandidate(
@@ -747,6 +766,10 @@ class ExtractionOrchestrator:
                 confidence=raw.get("confidence", 1.0),
                 tags=raw.get("tags", []),
                 evidence=evidence_obj,
+                suggested_scope=suggested_scope,
+                scope_confidence=scope_confidence,
+                is_about_user=is_about_user,
+                reasoning=reasoning,
             )
         except (TypeError, ValueError) as exc:
             return (

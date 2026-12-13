@@ -429,6 +429,15 @@ class SqliteMemoryRepository:
         else:
             extraction_meta_json = None
 
+        # Classification metadata (v8): JSON-encoded policy output
+        # for EXTRACTION_INFERRED_USER entries. NULL for every other
+        # source type. Read by _row_to_entry to reconstruct the
+        # entry, and by _enforce_user_scope_ownership in the write
+        # pipeline to validate USER-scope writes.
+        classification_json: Optional[str] = getattr(
+            entry, "classification_metadata_json", None,
+        )
+
         return (
             entry.memory_id,
             entry.memory_type.value,
@@ -452,6 +461,7 @@ class SqliteMemoryRepository:
             self._dt_to_epoch(entry.last_used_at),
             self._dt_to_epoch(entry.expires_at),
             extraction_meta_json,
+            classification_json,
         )
 
     def _row_to_entry(self, row: sqlite3.Row) -> Optional[MemoryEntry]:
@@ -505,6 +515,16 @@ class SqliteMemoryRepository:
                     )
                 )
 
+            # classification_metadata_json is present on rows
+            # written after v8. Older rows have NULL. Guard the
+            # column access with ``try`` so a database that has
+            # not yet applied v8 (edge case: a fresh in-memory
+            # test with an old schema) does not break reads.
+            try:
+                classification_json = row["classification_metadata_json"]
+            except (IndexError, KeyError):
+                classification_json = None
+
             return MemoryEntry(
                 memory_id=row["memory_id"],
                 memory_type=MemoryType(row["memory_type"]),
@@ -525,6 +545,7 @@ class SqliteMemoryRepository:
                     imported_from=row["imported_from"],
                 ),
                 extraction_meta=extraction_meta_obj,
+                classification_metadata_json=classification_json,
                 created_at=self._epoch_to_dt(row["created_at"]),
                 updated_at=self._epoch_to_dt(row["updated_at"]),
                 last_used_at=self._epoch_to_dt(row["last_used_at"]),
@@ -576,7 +597,8 @@ class SqliteMemoryRepository:
                         source_turn_id, imported_from,
                         content_hash, created_at, updated_at,
                         last_used_at, expires_at,
-                        extraction_meta_json
+                        extraction_meta_json,
+                        classification_metadata_json
                     ) VALUES (
                         ?, ?, ?, ?,
                         ?, ?, ?,
@@ -585,6 +607,7 @@ class SqliteMemoryRepository:
                         ?, ?,
                         ?, ?, ?,
                         ?, ?,
+                        ?,
                         ?
                     )
                     """,
@@ -1192,21 +1215,31 @@ class SqliteMemoryRepository:
                 else:
                     extraction_meta_json_update = None
 
+                # Classification metadata (v8): preserve the
+                # entry's current value on every update so that
+                # re-saving a personal entry never silently
+                # drops its audit trail. ``None`` for every
+                # non-EXTRACTION_INFERRED_USER source.
+                classification_json_update: Optional[str] = getattr(
+                    entry, "classification_metadata_json", None,
+                )
+
                 cursor = conn.execute(
                     """
                     UPDATE memories SET
-                        memory_type          = ?,
-                        content              = ?,
-                        normalized_content   = ?,
-                        tags_json            = ?,
-                        importance           = ?,
-                        confidence           = ?,
-                        status               = ?,
-                        is_pinned            = ?,
-                        content_hash         = ?,
-                        updated_at           = ?,
-                        expires_at           = ?,
-                        extraction_meta_json = ?
+                        memory_type                = ?,
+                        content                    = ?,
+                        normalized_content         = ?,
+                        tags_json                  = ?,
+                        importance                 = ?,
+                        confidence                 = ?,
+                        status                     = ?,
+                        is_pinned                  = ?,
+                        content_hash               = ?,
+                        updated_at                 = ?,
+                        expires_at                 = ?,
+                        extraction_meta_json       = ?,
+                        classification_metadata_json = ?
                     WHERE memory_id = ?
                       AND scope_type = ?
                       AND scope_id = ?
@@ -1224,6 +1257,7 @@ class SqliteMemoryRepository:
                         self._dt_to_epoch(entry.updated_at),
                         self._dt_to_epoch(entry.expires_at),
                         extraction_meta_json_update,
+                        classification_json_update,
                         entry.memory_id,
                         entry.scope_type.value,
                         entry.scope_id,

@@ -2394,6 +2394,7 @@ export function ChatContainer({
           <ChatThread
             historyTurns={historyTurns}
             chatId={activeChatId || undefined}
+            projectId={projectId}
             submittedPrompt={submittedPrompt}
             submittedFiles={submittedFiles}
             sessionTimestamp={sessionTimestamp}

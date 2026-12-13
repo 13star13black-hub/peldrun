@@ -94,6 +94,7 @@ from peldrun.memory.domain import (
     MemorySettings,
     MemoryUnavailableError,
     MemoryValidationError,
+    MemorySourceType,
 )
 from peldrun.memory.services import (
     WriteAction,
@@ -403,6 +404,7 @@ class MemoryWritePipeline:
         """
         self._enforce_can_write()
         self._verify_scope_matches(candidate, scope_ref)
+        self._enforce_user_scope_ownership(candidate, scope_ref)
 
         pool = existing_pool
         if pool is None:
@@ -462,6 +464,9 @@ class MemoryWritePipeline:
         for idx, candidate in enumerate(candidates):
             try:
                 self._verify_scope_matches(candidate, scope_ref)
+                self._enforce_user_scope_ownership(
+                    candidate, scope_ref,
+                )
             except MemoryValidationError as exc:
                 raise MemoryValidationError(
                     f"candidate {idx + 1}: {exc.message}",
@@ -587,6 +592,67 @@ class MemoryWritePipeline:
                 f"'read_write' to enable writes.",
                 context={"mode": self._settings.mode.value},
             )
+
+    @staticmethod
+    def _enforce_user_scope_ownership(
+        candidate: MemoryEntry, scope_ref: str
+    ) -> None:
+        """Prevent non-explicit writes to user: scope.
+
+        Only EXPLICIT_USER and EXTRACTION_INFERRED_USER (with
+        valid metadata) may write to user:default. Any other
+        source is rejected.
+        """
+        if not scope_ref.startswith("user:"):
+            return
+
+        source = getattr(candidate.provenance, "source_type", None)
+
+        if source == MemorySourceType.EXPLICIT_USER:
+            return
+
+        if source == MemorySourceType.EXTRACTION_INFERRED_USER:
+            meta = getattr(
+                candidate, "classification_metadata_json", None,
+            )
+            if not meta:
+                raise MemoryValidationError(
+                    "user: scope requires classification metadata "
+                    "for EXTRACTION_INFERRED_USER",
+                    field_name="source_type",
+                    context={"source_type": source.value},
+                )
+            try:
+                import json as _json
+                parsed = (
+                    _json.loads(meta)
+                    if isinstance(meta, str) else meta
+                )
+            except Exception:
+                parsed = {}
+
+            if not parsed.get("auto_saved"):
+                raise MemoryValidationError(
+                    "user: scope requires auto_saved=True in "
+                    "classification metadata",
+                    field_name="classification_metadata_json",
+                )
+            if not parsed.get("pattern_validated"):
+                raise MemoryValidationError(
+                    "user: scope requires pattern_validated=True",
+                    field_name="classification_metadata_json",
+                )
+            return
+
+        raise MemoryValidationError(
+            f"user: scope requires EXPLICIT_USER or "
+            f"EXTRACTION_INFERRED_USER; got {source!r}",
+            field_name="source_type",
+            context={
+                "scope_ref": scope_ref,
+                "source_type": getattr(source, "value", str(source)),
+            },
+        )
 
     @staticmethod
     def _verify_scope_matches(

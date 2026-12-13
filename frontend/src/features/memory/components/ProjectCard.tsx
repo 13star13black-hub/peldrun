@@ -65,6 +65,15 @@ function formatRelativeTime(
 
 export interface ProjectCardProps {
   project: MemoryProjectSummary;
+  /**
+   * Optional human-readable display name for the project. The
+   * `project.project_id` remains the canonical identifier used
+   * for the URL, React key, and every scope reference -- this
+   * field is DISPLAY-ONLY. The card falls back to the raw id
+   * (rendered in monospace, matching the pre-change behavior)
+   * when this is omitted or equals the id.
+   */
+  displayName?: string;
   onClick?: () => void;
   className?: string;
 }
@@ -75,6 +84,7 @@ export interface ProjectCardProps {
 
 export function ProjectCard({
   project,
+  displayName,
   onClick,
   className,
 }: ProjectCardProps) {
@@ -85,6 +95,20 @@ export function ProjectCard({
   const archived = Math.max(0, project.archived);
   const superseded = Math.max(0, project.superseded);
   const hasData = total > 0;
+
+  // The display name only "wins" when it actually differs from
+  // the raw id -- otherwise the id is the right label and the
+  // mono styling should stay. Callers that pass
+  // `displayName === project_id` (e.g. as a fallback while the
+  // catalog loads) therefore get the pre-change visual contract
+  // for free.
+  const shownName =
+    typeof displayName === 'string' &&
+    displayName.trim() !== '' &&
+    displayName !== project.project_id
+      ? displayName.trim()
+      : project.project_id;
+  const hasFriendlyName = shownName !== project.project_id;
 
   // Percentages for the proportion bar. Clamped so a rounding
   // glitch cannot push the sum above 100 and make the bar
@@ -107,7 +131,7 @@ export function ProjectCard({
           'cursor-pointer hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2',
         className,
       )}
-      aria-label={t('projects.detail.title', { id: project.project_id })}
+      aria-label={t('projects.detail.title', { id: shownName })}
     >
       {/* Header */}
       <div className="flex items-center gap-2">
@@ -115,8 +139,14 @@ export function ProjectCard({
           <Folder size={13} aria-hidden="true" />
         </div>
         <div className="min-w-0 flex-1">
-          <p className="truncate font-mono text-xs font-medium text-foreground">
-            {project.project_id}
+          <p
+            className={cn(
+              'truncate text-xs font-medium text-foreground',
+              !hasFriendlyName && 'font-mono',
+            )}
+            title={hasFriendlyName ? project.project_id : undefined}
+          >
+            {shownName}
           </p>
           <p
             className="text-[10px] text-muted-foreground"

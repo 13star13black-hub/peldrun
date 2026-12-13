@@ -462,6 +462,39 @@ def _settings_to_dict(settings: MemorySettings) -> Dict[str, Any]:
     return settings.model_dump(mode="json")
 
 
+def _override_to_dict(
+    override: "MemorySettings | None",
+) -> Dict[str, Any]:
+    """Serialize a project override as a DELTA.
+
+    An override's ``model_fields_set`` records which fields the
+    operator EXPLICITLY set on this project. ``exclude_unset=True``
+    emits only those fields, so:
+
+      1. The response is the same shape the frontend SENT in the
+         PUT body (a delta), not a full ``MemorySettings`` with
+         defaults filled in for every field.
+      2. The frontend's ``computeEffectiveOverride`` correctly
+         recognizes which fields differ from the global base --
+         without ``exclude_unset``, serialized defaults would
+         spuriously equal the base for un-set fields (harmless)
+         AND spuriously DIFFER for fields the user customized
+         globally (bug).
+      3. The response body stays small: a one-field override
+         becomes one field, not fifty.
+
+    ``None`` (no override stored) is serialized as the empty dict
+    the frontend already expects.
+    """
+    if override is None:
+        return {}
+    return override.model_dump(
+        mode="json",
+        exclude_unset=True,
+        exclude={"project_overrides"},
+    )
+
+
 def _pydantic_error_to_400(
     exc: BaseException,
 ) -> HTTPException:
@@ -758,12 +791,24 @@ async def get_project_settings(project_id: str) -> JSONResponse:
             "status": "ok",
             "operation": "project_settings_get",
             "project_id": clean_pid,
-            "effective": _settings_to_dict(effective),
-            "override": (
-                _settings_to_dict(override)
-                if override is not None
-                else {}
+            # PURE GLOBAL settings -- the merge baseline the
+            # frontend compares the override against. Excluding
+            # ``project_overrides`` keeps the payload focused on
+            # what the caller can actually edit per-project and
+            # avoids an unbounded map on deployments with many
+            # overrides.
+            "base": base.model_dump(
+                mode="json",
+                exclude={"project_overrides"},
             ),
+            # Base + override merged (what the memory subsystem
+            # actually uses for this project). Still exposed for
+            # diagnostics and for any consumer that wants the
+            # already-resolved view without re-deriving it.
+            "effective": _settings_to_dict(effective),
+            # DELTA ONLY -- fields the operator explicitly set
+            # for this project. See ``_override_to_dict``.
+            "override": _override_to_dict(override),
         },
     )
 
@@ -943,6 +988,7 @@ async def put_project_settings(
         )
 
     effective = new_settings.effective_for_project(clean_pid)
+    saved_override = new_settings.project_overrides.get(clean_pid)
 
     return JSONResponse(
         status_code=http_status.HTTP_200_OK,
@@ -951,7 +997,16 @@ async def put_project_settings(
             "operation": "project_settings_put",
             "project_id": clean_pid,
             "applied_fields": sorted(override_dict.keys()),
+            # Same shape as GET so the caller can update its
+            # cache in-place without a refetch. ``base`` reflects
+            # the global settings (unchanged by this PUT);
+            # ``override`` is the delta that was just stored.
+            "base": new_settings.model_dump(
+                mode="json",
+                exclude={"project_overrides"},
+            ),
             "effective": _settings_to_dict(effective),
+            "override": _override_to_dict(saved_override),
         },
     )
 
@@ -1014,7 +1069,14 @@ async def delete_project_settings(project_id: str) -> JSONResponse:
             "status": "ok",
             "operation": "project_settings_delete",
             "project_id": clean_pid,
+            "base": new_settings.model_dump(
+                mode="json",
+                exclude={"project_overrides"},
+            ),
             "effective": _settings_to_dict(effective),
+            # After a successful delete the override is gone --
+            # emit the empty delta the frontend already handles.
+            "override": {},
         },
     )
 
