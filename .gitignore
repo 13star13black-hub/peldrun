@@ -67,3 +67,9 @@ installer/install.err
 backend/data*
 backend\data\*
 backend\data*
+.\backend\data\*.json
+backend\data\catalog_remote_cache.json
+backend\data\agent_catalog_remote_cache.json
+backend\data\source_control\.vault_key
+backend\data\agent_catalog_remote_cache.json
+backend\data\catalog_remote_cache.json

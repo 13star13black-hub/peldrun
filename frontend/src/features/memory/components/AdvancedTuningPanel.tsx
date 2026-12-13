@@ -1,10 +1,20 @@
 // src/features/memory/components/AdvancedTuningPanel.tsx
 
 /**
- * Collapsible panel exposing the four retrieval-fusion tuning
- * knobs (`vector_alpha`, `min_lexical_score`,
- * `min_vector_similarity`, `rrf_k`) plus the disabled
- * `rerank_enabled` placeholder.
+ * Collapsible panel exposing the five retrieval tuning knobs
+ * (`vector_alpha`, `min_lexical_score`, `min_vector_similarity`,
+ * `rrf_k`, `rerank_enabled`).
+ *
+ * `rerank_enabled` was a Phase 5 stub (rendered disabled with a
+ * "Coming in Phase 5" badge) until Phase 5A landed. The backend
+ * `CrossEncoderReranker` has been live since then: it reads the
+ * LIVE settings on every ``rerank()`` call through
+ * ``rerank_enabled_provider``, so flipping this checkbox takes
+ * effect on the NEXT search WITHOUT a rebuild. The stub was
+ * therefore removed and the checkbox now writes the setting
+ * directly -- leaving it disabled would show the operator
+ * "Feature coming soon" for a feature that has been running
+ * for months.
  *
  * Design contract
  * ---------------
@@ -39,12 +49,6 @@
  *     Phase 4 plan (§5.4), it is an integer in `[1, 100]` --
  *     a slider would force users to drag for precise entry on
  *     a narrow range. Every other field is a 0.0..1.0 slider.
- *
- *   * **`rerank_enabled` is always disabled.** It is a Phase 5
- *     stub -- the backend ignores the field today. Rendering
- *     it as an interactive toggle would create a misleading
- *     "it's on but nothing happened" experience. A small
- *     "Coming in Phase 5" badge + tooltip explains the state.
  *
  * The parent's `saveStatus` prop is the ONLY mechanism the
  * panel uses to display save state. The panel does NOT show
@@ -394,23 +398,33 @@ export function AdvancedTuningPanel({
           </p>
         </div>
 
-        {/* --- rerank_enabled (Phase 5 stub, always disabled) --- */}
+        {/* --- rerank_enabled (Phase 5A, live toggle) --- */}
         <div className="space-y-1 pt-2 border-t border-border/40">
           <label
-            className="inline-flex items-center gap-2 text-[11px] cursor-not-allowed opacity-60"
-            title={t('settings.retrieval.advanced.rerankComingSoon')}
+            className={cn(
+              'inline-flex items-center gap-2 text-[11px]',
+              disabled
+                ? 'cursor-not-allowed opacity-60'
+                : 'cursor-pointer',
+            )}
+            title={t('settings.retrieval.advanced.rerankHelp')}
           >
             <input
               type="checkbox"
               checked={value.rerank_enabled}
-              disabled
-              className="h-3.5 w-3.5 rounded border-border cursor-not-allowed"
+              onChange={(e) =>
+                update('rerank_enabled', e.target.checked)
+              }
+              disabled={disabled}
+              className={cn(
+                'h-3.5 w-3.5 rounded border-border accent-primary',
+                disabled
+                  ? 'cursor-not-allowed'
+                  : 'cursor-pointer',
+              )}
             />
             <span className="font-medium text-foreground">
               {t('settings.retrieval.advanced.rerank')}
-            </span>
-            <span className="ml-1 rounded-sm bg-muted/40 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
-              {t('settings.retrieval.advanced.rerankComingSoon')}
             </span>
           </label>
           <p className="text-[10px] leading-snug text-muted-foreground">
