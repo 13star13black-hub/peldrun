@@ -47,6 +47,7 @@ import {
   Power,
   Save,
   SlidersHorizontal,
+  User,
   Wallet,
 } from 'lucide-react';
 
@@ -89,6 +90,12 @@ const OWNED_KEYS = [
   'min_relevance_score',
   'boost_pinned',
   'token_budget',
+  // Added when the "User memory in projects" section was
+  // introduced. Included here so the diff computation picks up
+  // changes to this field; leaving it out would mean a user
+  // changing the radio button would never see the Save button
+  // enable.
+  'user_scope_in_projects',
 ] as const satisfies readonly (keyof MemorySettings)[];
 
 /** `current` with the owned keys taken from `form`; everything else is
@@ -384,6 +391,108 @@ export function SettingsForm({ className }: { className?: string }) {
               className={MEMORY_FIELD_INPUT_CLASS}
             />
           </MemoryField>
+        </div>
+      </MemorySection>
+
+      {/* ============ User memory in projects ============ */}
+      {/*
+       * Security/isolation boundary. Controls whether a project
+       * chat can read `user:default` memories (the user's
+       * personal facts: name, preferences, global constraints).
+       *
+       *   * ``isolated`` (safe default) -- project chats see
+       *     ONLY their project's memories. The user's personal
+       *     facts do not leak into projects.
+       *
+       *   * ``inherit`` -- project chats also see user:default.
+       *     The user's preferences follow them everywhere.
+       *
+       * For a single-user local deployment, ``isolated`` is the
+       * recommended default. For a shared/organizational setup
+       * where cross-project user context is desirable, choose
+       * ``inherit``.
+       */}
+      <MemorySection
+        icon={User}
+        title={t('settings.fields.userScopeInProjects')}
+        subtitle={t(
+          'settings.help.userScopeInProjects',
+          'Controls whether your personal memories are visible inside project chats.',
+        )}
+        accent="amber"
+        delay={0.125}
+      >
+        <div className="space-y-2">
+          <label
+            className={cn(
+              'flex items-start gap-2.5 rounded-sm border p-3 text-xs transition-colors cursor-pointer',
+              form.user_scope_in_projects === 'inherit'
+                ? 'border-primary/60 bg-primary/5'
+                : 'border-border/60 bg-card hover:bg-muted/40',
+              isPending && 'cursor-not-allowed opacity-60',
+            )}
+          >
+            <input
+              type="radio"
+              name="user-scope-in-projects"
+              value="inherit"
+              checked={form.user_scope_in_projects === 'inherit'}
+              onChange={() =>
+                updateField('user_scope_in_projects', 'inherit')
+              }
+              disabled={isPending}
+              className="mt-0.5 h-3.5 w-3.5 border-border text-primary focus:ring-2 focus:ring-primary focus:ring-offset-0 cursor-pointer"
+            />
+            <div className="min-w-0 flex-1">
+              <span className="font-semibold text-foreground">
+                {t(
+                  'settings.fields.userScopeOptions.inherit',
+                  'Inherit personal memories',
+                )}
+              </span>
+              <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                {t(
+                  'settings.fields.userScopeOptions.inheritHelp',
+                  'Project chats can read your personal memories. Your preferences follow you across projects.',
+                )}
+              </p>
+            </div>
+          </label>
+          <label
+            className={cn(
+              'flex items-start gap-2.5 rounded-sm border p-3 text-xs transition-colors cursor-pointer',
+              form.user_scope_in_projects === 'isolated'
+                ? 'border-primary/60 bg-primary/5'
+                : 'border-border/60 bg-card hover:bg-muted/40',
+              isPending && 'cursor-not-allowed opacity-60',
+            )}
+          >
+            <input
+              type="radio"
+              name="user-scope-in-projects"
+              value="isolated"
+              checked={form.user_scope_in_projects === 'isolated'}
+              onChange={() =>
+                updateField('user_scope_in_projects', 'isolated')
+              }
+              disabled={isPending}
+              className="mt-0.5 h-3.5 w-3.5 border-border text-primary focus:ring-2 focus:ring-primary focus:ring-offset-0 cursor-pointer"
+            />
+            <div className="min-w-0 flex-1">
+              <span className="font-semibold text-foreground">
+                {t(
+                  'settings.fields.userScopeOptions.isolated',
+                  'Isolate to project only',
+                )}
+              </span>
+              <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                {t(
+                  'settings.fields.userScopeOptions.isolatedHelp',
+                  "Project chats see only their own project's memories. Personal memories are hidden inside projects.",
+                )}
+              </p>
+            </div>
+          </label>
         </div>
       </MemorySection>
 

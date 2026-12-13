@@ -43,7 +43,16 @@ class PolicySettings:
     allow_auto_personal_memory: bool = True
     personal_confidence_threshold: float = 0.85
     personal_extraction_pattern_check: bool = True
-    user_scope_in_projects: bool = True
+    # Mirrors ``MemorySettings.user_scope_in_projects``: a STRING
+    # ("inherit" | "isolated"), not a bool. Earlier this field was
+    # typed as ``bool = True``, which silently treated the string
+    # "isolated" as truthy and forced user-scope inclusion in every
+    # project read -- defeating the isolation setting entirely.
+    # Any caller constructing PolicySettings MUST map
+    # ``MemorySettings.user_scope_in_projects`` verbatim (no bool
+    # conversion), and ``resolve_read_scopes`` below does the string
+    # comparison.
+    user_scope_in_projects: str = "isolated"
 
 
 @dataclass(frozen=True)
@@ -147,7 +156,14 @@ class MemoryScopePolicy:
         """Determine the scopes a read should query."""
         if include_user is None:
             if project_id and project_id != _DEFAULT_PROJECT_SENTINEL:
-                include_user = self._settings.user_scope_in_projects
+                # STRING comparison, not bool coercion. The field is
+                # "inherit" | "isolated"; only "isolated" excludes
+                # user scope. The previous version assigned the raw
+                # string to a bool variable, which is truthy for
+                # BOTH values -- the classic silent-logic bug.
+                include_user = (
+                    self._settings.user_scope_in_projects != "isolated"
+                )
             else:
                 include_user = True
 

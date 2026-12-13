@@ -210,6 +210,15 @@ async def run_instrumented(
         provider_name=provider_name,
         project_dir=project_dir,
         chat_id=chat_id,
+        # [PROJECT-ID-PROPAGATION] Forward the resolved project_id
+        # so tools that need scoping (memory_search, memory_save)
+        # can read it from state.metadata. Without this, external
+        # projects (type=external) lose their project_id because
+        # the engine derives it from the workspace PATH -- which
+        # for external projects is arbitrary (not under
+        # storage/projects/proj_*), so the regex fails and the
+        # project_id collapses to "default_project".
+        project_id=project_id,
         manifest=manifest,
         context_refs=merged_refs,
         attachments=setup.attachments,

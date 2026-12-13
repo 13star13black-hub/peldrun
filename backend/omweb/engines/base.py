@@ -39,6 +39,29 @@ class EngineRunContext:
     chat_id: str
     manifest: Dict[str, Any]
 
+    # [PROJECT-ID-PROPAGATION] Resolved project identifier for the
+    # current run.
+    #
+    # Populated by the dispatcher from ``chat["project_id"]`` -- the
+    # SAME value that ``WorkspaceContext.project_id`` will carry into
+    # Core. Forwarded here so engines (notably ``PeldrunEngine``) can
+    # read it WITHOUT having to consult ``manifest["project_id"]``,
+    # which is the AGENT's manifest and does NOT reliably carry
+    # project_id for external-workspace projects.
+    #
+    # Without this field, external projects collapse to
+    # ``"default_project"`` inside ``PeldrunEngine.run`` (the
+    # manifest-based fallback fails), which then propagates into
+    # ``state.metadata["project_id"]`` -- causing ``memory_search``
+    # to read ``['user:default', 'chat:...']`` instead of the
+    # correct ``['project:<id>']``. That was the exact cross-scope
+    # leak diagnosed in the current session.
+    #
+    # ``None`` is the legitimate "no project" value (default_project
+    # sessions, headless runs, CLI tools). Consumers MUST treat
+    # ``None`` as "no project context" and NOT substitute a default.
+    project_id: Optional[str] = None
+
     # [FIX-3.3] Structured file references selected by the user via the `@`
     # typeahead menu. Each entry is a dict with the shape:
     #   {"relPath": str, "fileName": str | None, "origin": str | None}

@@ -150,6 +150,19 @@ class AgenticRetrievalMixin:
                     and agentic_settings.user_scope_in_projects
                     == "isolated"
                 ),
+                # [PARITY-FIX] Mirror ``retrieve``'s ``mode="context"``
+                # so both retrieval paths observe the SAME scope set.
+                # Without this, the agentic path falls back to
+                # ``resolve_scope_refs``'s default mode, which includes
+                # the current ``chat:`` scope even when a project is
+                # active. That asymmetry contradicts the
+                # ``memory_agentic.py`` module docstring's promise that
+                # ``retrieve_agentic`` "resolves scope exactly like
+                # ``retrieve``" and would silently widen the agentic
+                # search surface if ``mode="context"`` semantics ever
+                # change. Fail-closed stays unchanged -- the isolation
+                # rule on ``user:default`` is orthogonal to this mode.
+                mode="context",
             )
         except Exception as exc:
             logger.warning(

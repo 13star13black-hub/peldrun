@@ -352,7 +352,40 @@ class GraphSearch:
         Returns ``[]`` when the query mentions no known entity --
         which is the expected outcome for most queries, so it is
         logged at DEBUG only.
+
+        [DEFENSE IN DEPTH — fail-closed on missing scope]
+        -------------------------------------------------
+        ``scope_refs=None`` is the DIAGNOSTICS mode (no filter:
+        every memory linked to a resolved entity is returned
+        regardless of its scope). It MUST NOT be reachable from a
+        retrieval path, because a single None would leak
+        cross-project memories into a scoped search.
+
+        The historical caller (``HybridMemoryProvider._graph_ranked``)
+        always passes a list, so this branch is unreachable today.
+        But an unguarded None default is a footgun: a future
+        caller that forgets to pass scope_refs (e.g. a new hybrid
+        variant, an ad-hoc diagnostic script running against
+        production data) would silently leak.
+
+        We therefore fail CLOSED when ``scope_refs is None``:
+        return ``[]`` and log at WARNING. Diagnostics that genuinely
+        want the unfiltered view must call
+        ``find_related(entity_name)`` (which uses the same
+        semantics) or ``store.get_memories_for_entity(scope_refs=None)``
+        directly -- an explicit, greppable choice instead of a
+        silent default.
         """
+        if scope_refs is None:
+            logger.warning(
+                "GraphSearch.find_related_for_query: scope_refs=None "
+                "would return memories across ALL scopes; refusing "
+                "to prevent cross-project leak. Pass an explicit "
+                "scope_refs list (use [] to disable graph search "
+                "for this query)."
+            )
+            return []
+
         entities = await self.resolve_query_entities(query)
         if len(entities) < self._min_query_entities:
             return []

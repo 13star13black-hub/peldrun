@@ -355,6 +355,59 @@ class ToolCallAgent(BaseAgent):
 
         return ToolExecutionPolicy(max_attempts=1, retryable=False, side_effects=True)
 
+    def _get_context_value(self, name: str) -> Optional[Any]:
+        """Resolve a contextual value (chat_id, project_id, user_id) from
+        the current ExecutionState, for injection into tool arguments.
+
+        Rationale
+        ---------
+        Tools that declare ``contextual_args`` (e.g., ``memory_search``)
+        need runtime context that the LLM cannot provide: the LLM only
+        sees the tool's parameter schema, and ``chat_id``/``project_id``
+        are deliberately NOT part of that schema (they would confuse the
+        model and could be abused if the model were tricked into forging
+        them). The agent is the ONLY layer with access to
+        ``self.state``, so injection happens here, right before the tool
+        is invoked.
+
+        Resolution order (first non-None wins):
+          1. Direct attribute on ``ExecutionState`` (e.g. ``state.chat_id``)
+          2. ``state.metadata`` dict (e.g. ``state.metadata["chat_id"]``)
+          3. Attribute on ``self.config`` (e.g. ``AgentConfig.chat_id``)
+
+        Returns None when the value is not available. Callers MUST treat
+        None as "no context" -- never substitute a default, because a
+        default ``user:default`` would silently widen the scope and
+        defeat the isolation guarantees.
+        """
+        if self.state is None:
+            # No state yet — cannot resolve context. Tools that require
+            # context will fall back to their own defaults (typically
+            # empty scope, which is safe).
+            return None
+
+        # 1. Direct attribute.
+        val = getattr(self.state, name, None)
+        if val is not None:
+            return val
+
+        # 2. State metadata (most likely source — the engine typically
+        #    stashes chat_id/project_id here).
+        meta = getattr(self.state, "metadata", None)
+        if isinstance(meta, dict):
+            val = meta.get(name)
+            if val is not None:
+                return val
+
+        # 3. Agent config (rare, but some configs carry run-level defaults).
+        config = getattr(self, "config", None)
+        if config is not None:
+            val = getattr(config, name, None)
+            if val is not None:
+                return val
+
+        return None
+
     def _sync_messages_from_state(self, state: ExecutionState) -> None:
         """
         Synchronize the in-memory message history from ExecutionState.
@@ -1358,6 +1411,59 @@ class ToolCallAgent(BaseAgent):
                     )
 
             policy = self._get_tool_policy(tool_name)
+
+            # ----------------------------------------------------------
+            # [CONTEXTUAL-ARGS-INJECTION] Inject runtime context into
+            # ``args`` BEFORE calling the tool.
+            #
+            # The LLM can only see the parameters in the tool's schema.
+            # For ``memory_search`` / ``memory_save``, ``chat_id`` and
+            # ``project_id`` are deliberately NOT in that schema (see the
+            # tool's ``contextual_args`` class attribute for the exact
+            # list). Without injection here, those tools receive
+            # ``chat_id=None, project_id=None`` and the scope resolver
+            # falls through to its no-context fallback — which, when
+            # ``user_scope_in_projects='isolated'`` is set, should
+            # produce an EMPTY scope, but historically produced
+            # ``['user:default']`` (the exact cross-scope leak
+            # diagnosed in the current session).
+            #
+            # The opt-in mechanism
+            # --------------------
+            # Only tools that EXPLICITLY declare ``contextual_args``
+            # receive injection. Every other tool sees the exact same
+            # ``args`` the LLM sent — zero behavior change. This is
+            # critical: blindly injecting ``chat_id`` into every tool
+            # would break tools whose ``execute()`` signatures don't
+            # accept it.
+            #
+            # The LLM-provided value wins
+            # ---------------------------
+            # If the LLM somehow emitted ``chat_id`` in its arguments
+            # (which cannot happen through the standard schema, but
+            # could through a misconfigured deployment or a custom
+            # model prompt), we do NOT overwrite it. The agent's state
+            # is authoritative ONLY when the LLM left the field blank.
+            _tool_inst = self._resolve_tool_instance(tool_name)
+            _contextual = getattr(_tool_inst, "contextual_args", None)
+            if isinstance(_contextual, (list, tuple)):
+                for _arg_name in _contextual:
+                    if not isinstance(_arg_name, str):
+                        continue
+                    if _arg_name in args and args[_arg_name] is not None:
+                        # LLM provided a non-null value; respect it.
+                        continue
+                    _value = self._get_context_value(_arg_name)
+                    if _value is not None:
+                        args[_arg_name] = _value
+                        logger.debug(
+                            "act(): injected contextual %s=%r into "
+                            "args for tool '%s' (call=%s).",
+                            _arg_name,
+                            _value,
+                            tool_name,
+                            call_id,
+                        )
 
             final_result: Optional[ToolExecutionResult] = None
             attempts_made = 0

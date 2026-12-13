@@ -198,6 +198,16 @@ export interface MemorySettingsOverlay {
    * the six retrieval fields may be sent independently.
    */
   retrieval?: Partial<MemoryRetrievalSettings>;
+  /**
+   * Change the user-scope visibility rule globally.
+   *
+   * Does NOT participate in the delta-merge of `retrieval`: this
+   * is a TOP-LEVEL field on MemorySettings (not part of the
+   * retrieval sub-tree), so a patch that changes it must be sent
+   * as a separate key. Only one of the two literal values is
+   * accepted; the backend rejects anything else.
+   */
+  user_scope_in_projects?: UserScopeInProjects;
   auto_extraction_enabled?: boolean;
   auto_extraction_min_turns?: number;
 }
@@ -269,6 +279,19 @@ export interface MemoryProjectOverride {
    * Per-project retrieval override (Phase 4).
    */
   retrieval?: Partial<MemoryRetrievalSettings>;
+  /**
+   * Per-project override of the user-scope visibility rule.
+   *
+   * When set, it takes precedence over the global value for THIS
+   * project only. `inherit` -- project chats can read
+   * `user:default`. `isolated` -- project chats see only their
+   * project's memories.
+   *
+   * This is a TOP-LEVEL field on MemorySettings (not part of the
+   * `retrieval` sub-tree), so it must be sent as a sibling key,
+   * not nested inside `retrieval`.
+   */
+  user_scope_in_projects?: UserScopeInProjects;
   auto_extraction_enabled?: boolean;
   auto_extraction_min_turns?: number;
 }
@@ -365,6 +388,16 @@ export interface MemorySettingsPatch {
    * HTTP 422.
    */
   retrieval?: Partial<MemoryRetrievalSettings>;
+  /**
+   * Change the user-scope visibility rule globally.
+   *
+   * Does NOT participate in the delta-merge of `retrieval`: this
+   * is a TOP-LEVEL field on MemorySettings (not part of the
+   * retrieval sub-tree), so a patch that changes it must be sent
+   * as a separate key. Only one of the two literal values is
+   * accepted; the backend rejects anything else.
+   */
+  user_scope_in_projects?: UserScopeInProjects;
   auto_extraction_enabled?: boolean;
   auto_extraction_min_turns?: number;
 }
@@ -424,6 +457,23 @@ export interface MemorySettingsPatch {
  *     means "no project has an override; everyone uses global
  *     settings".
  */
+/**
+ * Whether `user:default` memories are visible inside a project.
+ *
+ * Mirrors ``peldrun.memory.domain.settings.MemorySettings.user_scope_in_projects``.
+ *
+ *   * ``inherit`` (default) -- project chats can read user:default
+ *     alongside the project's own memories. The user's preferences
+ *     follow them across projects.
+ *
+ *   * ``isolated`` -- project chats see ONLY their project's
+ *     memories. user:default is hidden from project retrieval.
+ *     Suitable when cross-project leakage of personal facts is
+ *     undesirable (single-user local deployments, sensitive
+ *     projects).
+ */
+export type UserScopeInProjects = 'inherit' | 'isolated';
+
 export interface MemorySettings {
   mode: MemoryMode;
   provider_id: string;
@@ -494,6 +544,12 @@ export interface MemorySettings {
    */
   retrieval: MemoryRetrievalSettings;
   /**
+   * Whether `user:default` memories are visible inside a project.
+   * See ``UserScopeInProjects`` for the two values. Default is
+   * ``isolated`` (project chats cannot read personal memories).
+   */
+  user_scope_in_projects: UserScopeInProjects;
+  /**
    * @deprecated Phase-0 placeholder for the heuristic extractor.
    * Superseded by `ai.enabled` + `ai.extraction_enabled` for the
    * LLM extractor. Kept for backward compatibility with
@@ -536,6 +592,7 @@ export const MEMORY_SETTINGS_PATCHABLE_FIELDS = [
   'ai',
   'embedding',
   'retrieval',
+  'user_scope_in_projects',
   'auto_extraction_enabled',
   'auto_extraction_min_turns',
 ] as const satisfies readonly (keyof MemorySettingsPatch)[];
@@ -766,6 +823,15 @@ export function computeEffectiveOverride(
       effective.retrieval = mergedRetrieval;
     }
   }
+  // user_scope_in_projects: top-level primitive. Same
+  // "explicit !undefined then compare" pattern as the other
+  // scalars above.
+  if (
+    override.user_scope_in_projects !== undefined &&
+    override.user_scope_in_projects !== base.user_scope_in_projects
+  ) {
+    effective.user_scope_in_projects = override.user_scope_in_projects;
+  }
 
   return effective;
 }
@@ -865,6 +931,12 @@ export function mergeProjectSettings(
     retrieval: override.retrieval
       ? { ...base.retrieval, ...override.retrieval }
       : base.retrieval,
+    // user_scope_in_projects: top-level literal. `??` is correct
+    // here because both values are non-null strings (unlike
+    // `embedding.model_key`, which is nullable and needs the
+    // explicit `!== undefined` check).
+    user_scope_in_projects:
+      override.user_scope_in_projects ?? base.user_scope_in_projects,
     auto_extraction_enabled:
       override.auto_extraction_enabled ?? base.auto_extraction_enabled,
     auto_extraction_min_turns:

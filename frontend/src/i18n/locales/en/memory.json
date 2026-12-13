@@ -139,7 +139,14 @@
       "reservedForUserScope": "Reserved for user scope",
       "warnThreshold": "Warning threshold",
       "autoExtractionEnabled": "Enable auto extraction",
-      "autoExtractionMinTurns": "Minimum turns before extraction"
+      "autoExtractionMinTurns": "Minimum turns before extraction",
+      "userScopeInProjects": "User memory in project chats",
+      "userScopeOptions": {
+        "inherit": "Inherit personal memories",
+        "inheritHelp": "Project chats can read your personal memories. Your preferences follow you across projects.",
+        "isolated": "Isolate to project only",
+        "isolatedHelp": "Project chats see only their own project's memories. Personal memories are hidden inside projects."
+      }
     },
     "help": {
       "defaultLimit": "How many entries the retrieval considers per turn.",
@@ -148,7 +155,8 @@
       "maxTokens": "Hard limit on tokens spent on memory per prompt.",
       "reservedForUserScope": "Tokens set aside for your personal memories. Must be ≤ max tokens.",
       "warnThreshold": "Show a warning when usage exceeds this fraction of the budget.",
-      "autoExtractionMinTurns": "Extraction is skipped for conversations shorter than this."
+      "autoExtractionMinTurns": "Extraction is skipped for conversations shorter than this.",
+      "userScopeInProjects": "Controls whether personal memories (user:default) are visible from inside a project chat. This is a security/isolation boundary — pick 'Isolated' for sensitive projects."
     },
     "ai": {
       "enabled": "Enable automatic memory",

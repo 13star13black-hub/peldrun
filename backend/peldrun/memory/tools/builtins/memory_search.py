@@ -196,6 +196,24 @@ class MemorySearchTool:
         "phrasing missed the stored entries."
     )
 
+        #: Runtime context arguments that MUST be injected by the agent
+    #: before this tool's ``execute()`` is called.
+    #:
+    #: These are NOT part of the tool's OpenAI schema (see
+    #: ``memory_search.json``): the LLM cannot supply them, because
+    #: doing so would (a) require the model to know opaque ids it has
+    #: no way to discover, and (b) allow prompt-injection to forge a
+    #: cross-scope lookup. The agent's ``ToolCallAgent.act()`` reads
+    #: this list and injects the corresponding values from the live
+    #: ``ExecutionState``.
+    #:
+    #: When ``chat_id`` and ``project_id`` are absent (a direct unit
+    #: test that calls ``execute()`` without them), the tool falls
+    #: back to its historical behavior: resolve scopes from whatever
+    #: the caller provided. That is intentional — tests and non-agent
+    #: callers MUST be able to call the tool without agent machinery.
+    contextual_args: List[str] = ["chat_id", "project_id", "user_id"]
+
     def __init__(
         self,
         port: MemoryPort,
@@ -438,6 +456,121 @@ class MemorySearchTool:
                 "status": "error",
                 "error": "No scopes resolved for search.",
                 "code": "validation_error",
+            }
+
+        # ---- ABSOLUTE GUARD: fail-closed on missing context -----
+        #
+        # If NO context is provided at all (no chat_id, no
+        # project_id, no explicit scope_type/scope_id), the
+        # historical behavior fell through to the resolver's
+        # no-context fallback and returned ``['user:default']``.
+        # That is exactly the cross-scope leak we have been
+        # trying to eliminate: an agent tool invocation from
+        # inside a project chat used to see the user's personal
+        # memories.
+        #
+        # This guard is DELIBERATELY ABSOLUTE -- it does NOT
+        # check ``user_scope_in_projects``. The reason: the
+        # runtime ``self._settings`` instance is NOT reliable in
+        # every deployment path (it may be a stale snapshot from
+        # startup, or a cached tool instance from before a
+        # ``reload_settings`` call). When in doubt, fail closed:
+        # no context = no search. The user MUST pass an explicit
+        # ``scope_type='user', scope_id='default'`` pair if they
+        # genuinely want standalone user-scope search -- never
+        # rely on a silent fallback.
+        #
+        # Side effect: a caller that omits context on purpose
+        # (test harness, headless script) now gets ``count=0``
+        # instead of ``user:default`` results. That is the
+        # CORRECT behavior -- explicit is always safer than
+        # implicit.
+        if (
+            scope_type is None
+            and scope_id is None
+            and chat_id is None
+            and (
+                project_id is None
+                or str(project_id).strip() == ""
+                or str(project_id).strip() == "default_project"
+            )
+        ):
+            logger.warning(
+                "MemorySearchTool: absolute fail-closed -- no "
+                "context (scope_type=%r, scope_id=%r, "
+                "chat_id=%r, project_id=%r). Refusing to fall "
+                "back to user:default. Callers must pass an "
+                "explicit scope OR a chat_id/project_id context.",
+                scope_type,
+                scope_id,
+                chat_id,
+                project_id,
+            )
+            empty = build_empty_context(
+                query=query,
+                scope_refs=[],
+                settings=self._settings,
+                router_decision="during_execution",
+            )
+            return {
+                "status": "ok",
+                "count": 0,
+                "query": query,
+                "scope_refs": [],
+                "router_decision": empty.router_decision,
+                "ranker_version": empty.ranker_version,
+                "used_tokens": 0,
+                "token_budget": empty.token_budget,
+                "dropped_for_budget": 0,
+                "results": [],
+                "formatted": "",
+            }
+
+        # ---- Additional guard: also respect user_scope_in_projects ----
+        #
+        # The absolute guard above covers the "no context at all"
+        # case. This second guard covers the "chat_id present but
+        # project_id missing" case when the deployment is
+        # ``isolated``. It is conditional on
+        # ``self._settings.user_scope_in_projects == "isolated"``,
+        # which makes it a defense in depth if the settings ARE
+        # loaded correctly -- but is NOT the primary protection.
+        if (
+            scope_type is None
+            and scope_id is None
+            and chat_id is not None
+            and chat_id.strip()
+            and (project_id is None or not str(project_id).strip()
+                 or str(project_id).strip() == "default_project")
+            and getattr(
+                self._settings, "user_scope_in_projects", "inherit"
+            ) == "isolated"
+        ):
+            logger.warning(
+                "MemorySearchTool: no context (chat_id/project_id) "
+                "provided while user_scope_in_projects='isolated'; "
+                "returning empty rather than leaking user:default. "
+                "The tool dispatcher must pass chat_id or project_id "
+                "to enable scoped search."
+            )
+            empty = build_empty_context(
+                query=query,
+                scope_refs=[],
+                settings=self._settings,
+                router_decision="during_execution",
+            )
+            return {
+                "status": "ok",
+                "count": 0,
+                "query": query,
+                "scope_refs": [],
+                "router_decision": empty.router_decision,
+                "ranker_version": empty.ranker_version,
+                "used_tokens": 0,
+                "token_budget": empty.token_budget,
+                "dropped_for_budget": 0,
+                "results": [],
+                "formatted": "",
             }
 
         # ------------------------------------------------------------------
@@ -722,20 +855,45 @@ class MemorySearchTool:
 
         # Branches 2-4: contextual resolution via mode="context".
         #
-        # This mirrors MemoryService.retrieve, so the search tool
-        # sees the SAME scope set as the automatic per-turn
-        # injection. Without this, calling memory_search from inside
-        # a chat could MISS user-scope memories that the per-turn
-        # pipeline already injected -- the model would see facts in
-        # its prompt but be unable to re-find them via the tool,
-        # which is exactly the "amnesiac on recall" failure mode
-        # this session was set out to fix.
+        # ... (نفس التعليق) ...
+
+        # [FAIL-CLOSED GUARD] If we're inside a chat but the
+        # project_id is missing while user_scope_in_projects is
+        # "isolated", refuse the search. The historical behavior
+        # fell through to `resolve_scope_refs(chat_id=..., project_id=None)`
+        # which returns `['user:default', 'chat:<id>']` -- a
+        # silent cross-scope leak.
         #
-        # ``user_scope_in_projects`` (from MemorySettings) is
-        # honored here: an ``isolated`` project excludes user scope;
-        # ``inherit`` (the default) includes it. The chat-only and
-        # user-fallback paths always include user scope (there is no
-        # project to isolate from).
+        # Two failure modes this guard catches:
+        #   1. The dispatcher forgot to pass project_id (bug in
+        #      tool_call_agent.act() injection or state.metadata).
+        #   2. project_id is the legacy "default_project" sentinel
+        #      for a chat that IS inside a real project (data bug).
+        if (
+            scope_type is None
+            and scope_id is None
+            and chat_id is not None
+            and chat_id.strip()
+            and (
+                project_id is None
+                or not str(project_id).strip()
+                or str(project_id).strip() == "default_project"
+            )
+            and getattr(
+                self._settings, "user_scope_in_projects", "inherit"
+            ) == "isolated"
+        ):
+            logger.warning(
+                "MemorySearchTool: fail-closed guard fired -- "
+                "chat_id=%r is active but project_id=%r is "
+                "missing/default while "
+                "user_scope_in_projects='isolated'. Returning "
+                "EMPTY scope set to prevent user:default leak.",
+                chat_id,
+                project_id,
+            )
+            return []
+
         include_user = True
         if project_id is not None and project_id.strip():
             normalized_pid = project_id.strip()

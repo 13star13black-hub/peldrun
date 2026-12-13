@@ -1588,7 +1588,21 @@ class CoreRuntimeExecutor:
                 "root_run_id": root_run_id,
                 "delegation_depth": delegation_depth,
                 "resumed": True,
+                # [CONTEXT-PROPAGATION] Re-inject current context on
+                # resume. The resumed run may happen under a
+                # different chat/project than the original (operator
+                # moved the chat, restored from a backup, etc.), so
+                # we always overwrite the context fields with the
+                # CURRENT run's values.
+                **({"chat_id": chat_id} if chat_id else {}),
+                **({"project_id": project_id} if project_id else {}),
             })
+            logger.debug(
+                "Resumed state context re-injected: chat_id=%r, "
+                "project_id=%r",
+                chat_id,
+                project_id,
+            )
             logger.info(
                 "Resuming run %s from restored_state at step %d with "
                 "%d persisted message(s). Context assembly skipped.",
@@ -1644,7 +1658,39 @@ class CoreRuntimeExecutor:
                     "request_metadata": _checkpoint_safe_metadata(request.metadata),
                     "reasoning_effort": resolved_effort,
                     "context_budget": budget_usage,
+                    # ──────────────────────────────────────────────
+                    # [CONTEXT-PROPAGATION] Inject runtime context
+                    # into state.metadata so tools that declare
+                    # ``contextual_args`` (memory_search,
+                    # memory_save) can read it via
+                    # ``ToolCallAgent._get_context_value``.
+                    #
+                    # Without this, ``memory_search.execute()`` is
+                    # called with ``chat_id=None, project_id=None``,
+                    # and its scope resolver falls through to the
+                    # no-context fallback — which, when
+                    # ``user_scope_in_projects='isolated'`` is set,
+                    # produces ``['user:default']`` instead of the
+                    # correct ``['project:<id>']``. That was the
+                    # exact cross-scope leak observed in production
+                    # logs ("MemorySearchTool: ... scopes=
+                    # ['user:default']" from inside a project chat).
+                    #
+                    # Only include the keys when they are truthy:
+                    # an absent key is semantically identical to
+                    # None for the resolver, but keeps the metadata
+                    # clean for headless runs (CLI, tests) where
+                    # chat_id is genuinely absent.
+                    # ──────────────────────────────────────────────
+                    **({"chat_id": chat_id} if chat_id else {}),
+                    **({"project_id": project_id} if project_id else {}),
                 },
+            )
+            logger.debug(
+                "Initial state context injected: chat_id=%r, "
+                "project_id=%r",
+                chat_id,
+                project_id,
             )
 
             for msg in assembled_messages:

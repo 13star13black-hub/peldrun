@@ -268,7 +268,24 @@ def _resolve_scope_refs_for_read(
     chat_id: Optional[str],
     project_id: Optional[str],
     user_id: Optional[str],
+    include_user: bool = True,
 ) -> List[str]:
+    """Resolve the set of scopes a read request should query.
+
+    [PROJECT-ISOLATION] ``include_user`` lets the caller force
+    the isolated-mode rule: when a real project is active and
+    the deployment is configured ``user_scope_in_projects=
+    "isolated"``, ``user:default`` MUST be excluded from the
+    returned set. Otherwise a composer preview, a memory_search
+    call, or any other read from inside a project would leak
+    the user's personal memories into the project's view.
+
+    The default ``True`` preserves the pre-fix behavior for
+    every existing caller that does not pass the parameter --
+    they get the historical union. Callers that care about
+    isolation (notably ``search_endpoint``) MUST compute the
+    correct value from ``service.settings`` and pass it here.
+    """
     if scope_type is not None or scope_id is not None:
         if scope_type is None or scope_id is None:
             raise HTTPException(
@@ -280,7 +297,11 @@ def _resolve_scope_refs_for_read(
             )
         return [str(_build_explicit_scope_ref(scope_type, scope_id))]
     return resolve_scope_refs(
-        chat_id=chat_id, project_id=project_id, user_id=user_id,
+        chat_id=chat_id,
+        project_id=project_id,
+        user_id=user_id,
+        include_user=include_user,
+        mode="context",
     )
 
 
@@ -484,10 +505,99 @@ async def create_endpoint(body: _CreateBody) -> JSONResponse:
 
 @router.post("/search", summary="Search memories", response_model=None)
 async def search_endpoint(body: _SearchBody) -> JSONResponse:
+    # ---- Compute include_user from project isolation policy ----
+    #
+    # The composer's SimilarMemoriesPanel calls this endpoint on
+    # every keystroke (debounced). Without this gate, a preview
+    # from inside a project returns ``user:default`` matches --
+    # the EXACT cross-scope leak the deployment's
+    # ``user_scope_in_projects='isolated'`` setting is supposed
+    # to prevent. The historical implementation forwarded the
+    # request to ``resolve_scope_refs`` with the default
+    # ``include_user=True``, so the setting was silently
+    # ignored for the search path (it WAS respected for the
+    # per-turn retrieve path, creating an asymmetry operators
+    # could not diagnose).
+    #
+    # Resolution rules:
+    #   * explicit scope_type/scope_id   -> bypass (the caller
+    #                                       asked for exactly
+    #                                       one scope; no union
+    #                                       to filter)
+    #   * real project + isolated         -> include_user=False
+    #   * real project + inherit          -> include_user=True
+    #   * no project (standalone chat)    -> include_user=True
+    #                                       (user scope is the
+    #                                       whole point of a
+    #                                       standalone chat)
+    #
+    # Defensive policy (see the except branch below):
+    #   * standalone chat (no real project) -> include_user = True
+    #     (the user's own memories are the whole point of a
+    #     standalone chat).
+    #   * real project whose policy cannot be read -> fail-CLOSED
+    #     (include_user = False). A transient settings-read
+    #     failure must never widen the visible scope.
+    include_user = True
+    try:
+        if body.scope_type is None and body.scope_id is None:
+            _svc = _get_service_or_500()
+            _pid = None
+            if body.project_id and body.project_id.strip():
+                _pid_candidate = body.project_id.strip()
+                # "default_project" is NOT a real project (see
+                # retrieval.py [G3]: normalize_project_id returns
+                # None for it), so it must NOT activate the
+                # isolation rule.
+                if _pid_candidate != "default_project":
+                    _pid = _pid_candidate
+            if _pid is not None:
+                # [FIX-1] Resolve the project's EFFECTIVE settings,
+                # not the global snapshot. A project whose override
+                # sets user_scope_in_projects="isolated" must not
+                # be exposed to user:default memories, even when
+                # the global value is "inherit". This mirrors
+                # MemoryService.retrieve (see
+                # manager/memory_service_parts/retrieval.py [G1]
+                # + [G2]) so the HTTP preview and the per-turn
+                # retrieval apply the SAME rule.
+                _effective = _svc.settings.effective_for_project(
+                    _pid
+                )
+                _setting = getattr(
+                    _effective,
+                    "user_scope_in_projects",
+                    "inherit",
+                )
+                include_user = _setting != "isolated"
+    except HTTPException:
+        # _get_service_or_500 raises HTTPException when the
+        # service is not initialized -- propagate it. The
+        # caller sees a 500, not a silently leaked result.
+        raise
+    except Exception as exc:
+        # [FIX-2] Fail-CLOSED, not fail-open. If the settings
+        # lookup above fails, the safe default inside a project
+        # is to EXCLUDE user scope -- a transient read failure
+        # must never widen the visible scope. This branch can
+        # only be reached when _pid was set (the settings read
+        # is guarded by ``if _pid is not None`` above), so the
+        # standalone-chat case is unaffected: it never enters
+        # this branch.
+        logger.warning(
+            "search: could not resolve user_scope_in_projects "
+            "for project %r; defaulting to isolated "
+            "(fail-closed): %s",
+            body.project_id,
+            exc,
+        )
+        include_user = False
+
     scope_refs = _resolve_scope_refs_for_read(
         scope_type=body.scope_type, scope_id=body.scope_id,
         chat_id=body.chat_id, project_id=body.project_id,
         user_id=body.user_id,
+        include_user=include_user,
     )
     if not scope_refs:
         return JSONResponse(

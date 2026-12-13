@@ -167,7 +167,7 @@ budget, extraction flags, and the per-project overrides map
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, status as http_status
 from fastapi.responses import JSONResponse
@@ -205,6 +205,7 @@ _PATCHABLE_FIELDS: frozenset = frozenset(
         "ai",
         "embedding",
         "retrieval",
+        "user_scope_in_projects",
         "auto_extraction_enabled",
         "auto_extraction_min_turns",
     }
@@ -293,6 +294,17 @@ class _SettingsPatch(BaseModel):
             "shallow merge."
         ),
     )
+    user_scope_in_projects: Optional[Literal["inherit", "isolated"]] = Field(
+        default=None,
+        description=(
+            "Whether user-scope memories (user:default) are visible "
+            "inside a project chat. "
+            "'inherit' (default): project chats can read user:default "
+            "alongside the project's own memories. "
+            "'isolated': project chats see only their project's "
+            "memories -- user:default is hidden from project retrieval."
+        ),
+    )
     auto_extraction_enabled: Optional[bool] = Field(
         default=None,
         description="Enable post-run extraction",
@@ -356,6 +368,14 @@ class _ProjectSettingsBody(BaseModel):
         description=(
             "Per-project retrieval override. Same shallow-merge "
             "semantics as _SettingsPatch.retrieval."
+        ),
+    )
+    user_scope_in_projects: Optional[Literal["inherit", "isolated"]] = Field(
+        default=None,
+        description=(
+            "Per-project override of the user-scope visibility rule. "
+            "When set, it takes precedence over the global value for "
+            "this project only."
         ),
     )
     auto_extraction_enabled: Optional[bool] = None

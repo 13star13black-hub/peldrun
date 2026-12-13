@@ -157,6 +157,11 @@ class MemorySaveTool:
         "for later turns."
     )
 
+    #: Runtime context arguments injected by ``ToolCallAgent.act()``
+    #: before this tool's ``execute()`` is called. See the identical
+    #: block on ``MemorySearchTool`` for the rationale.
+    contextual_args: List[str] = ["chat_id", "project_id", "user_id"]
+
     def __init__(
         self,
         port: MemoryPort,

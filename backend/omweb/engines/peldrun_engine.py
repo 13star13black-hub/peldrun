@@ -740,8 +740,25 @@ class PeldrunEngine(ExecutionEngine):
         # is still used as a last-resort fallback if the project metadata
         # lookup fails, preserving prior behaviour for legacy setups that
         # have no project entry at all (default_project).
+        # Read project_id from the AUTHORITATIVE source: the
+        # ``EngineRunContext`` populated by ``agent_dispatch.py``
+        # from ``chat["project_id"]``. The historical version read
+        # from ``context.manifest`` (the AGENT's manifest), which
+        # does NOT reliably carry project_id -- for external
+        # projects it falls back to "default_project", silently
+        # collapsing memory scopes to ['user:default'] and causing
+        # the exact cross-scope leak diagnosed in the current
+        # session.
+        #
+        # The fallback chain now prefers ``context.project_id`` and
+        # only falls through to manifest / "default_project" when
+        # that field is genuinely unavailable (older deployments
+        # that have not yet added the field to EngineRunContext).
+        _ctx_project_id = getattr(context, "project_id", None)
         _engine_project_id = str(
-            (context.manifest or {}).get("project_id") or "default_project"
+            _ctx_project_id
+            or (context.manifest or {}).get("project_id")
+            or "default_project"
         )
         try:
             from omweb.project_manager import project_manager as _pm
@@ -849,7 +866,23 @@ class PeldrunEngine(ExecutionEngine):
                 _eff_err,
             )
 
-        project_id = str(manifest.get("project_id") or "default_project")
+        # SAME fix as ``_engine_project_id`` above: read from
+        # ``context.project_id`` first, fall back to manifest only
+        # when genuinely absent. See the comment on
+        # ``_ctx_project_id`` for the full rationale.
+        #
+        # This value flows into ``WorkspaceContext.project_id``,
+        # which ``CoreRuntimeExecutor.execute`` copies into
+        # ``initial_state.metadata["project_id"]``, which
+        # ``ToolCallAgent._get_context_value`` reads to inject
+        # ``project_id`` into every tool call's args. Any fallback
+        # to "default_project" here therefore directly causes the
+        # ``memory_search`` scope leak.
+        project_id = str(
+            _ctx_project_id
+            or manifest.get("project_id")
+            or "default_project"
+        )
 
         print(f"\n[ENGINE PELDRUN] >>> Starting Task Execution for Job: {job_id} (Chat: {chat_id}) <<<")
 
