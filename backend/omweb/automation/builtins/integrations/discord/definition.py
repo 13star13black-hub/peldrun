@@ -51,14 +51,18 @@ DISCORD_SEND_DEFINITION = NodeDefinition(
         "properties": {
             "channel_id": {
                 "type": "string",
-                "description": "Target Discord channel id. Supports {{path}} templates.",
+                "description": (
+                    "Target Discord channel id. Optional: when left empty "
+                    "the node replies to the channel the triggering "
+                    "message came from. Supports {{path}} templates."
+                ),
             },
             "content": {
                 "type": "string",
                 "description": "Message body. Supports {{path}} templates.",
             },
         },
-        "required": ["channel_id", "content"],
+        "required": ["content"],
         "additionalProperties": False,
     },
     output_schema={
@@ -78,9 +82,13 @@ DISCORD_SEND_DEFINITION = NodeDefinition(
             {
                 "name": "channel_id",
                 "type": "expression",
-                "label": "Channel ID",
-                "required": True,
-                "placeholder": "{{trigger.channel_id}}",
+                "label": "Channel ID (optional)",
+                "required": False,
+                "placeholder": "{{trigger.thread_key}}",
+                "description": (
+                    "Leave empty to reply in the originating channel. "
+                    "Set a fixed id only to always post to one channel."
+                ),
             },
             {
                 "name": "content",
