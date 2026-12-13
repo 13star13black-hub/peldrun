@@ -1,0 +1,40 @@
+{
+  "id": "discord",
+  "name": "Discord Bot",
+  "version": "1.0.0",
+  "icon_name":"discord",
+  "brand_color":"#5865F2",
+  "api_contract": "peldrun.connector.v1",
+  "runtime": {
+    "type": "python",
+    "entry_point": "omweb.automation.connectors.bundled.discord.connector:DiscordConnector"
+  },
+  "auth": {
+    "type": "bot_token",
+    "fields": [
+      {
+        "key": "bot_token",
+        "label": "Bot Token",
+        "required": true,
+        "secret": true,
+        "placeholder": "123456789012345678.ABCDEF.abcdefghijklmnopqrstuvwxyz",
+        "description": "Discord Bot Token generated from the Discord Developer Portal."
+      }
+    ]
+  },
+  "capabilities": {
+    "inbound_events": [
+      "message.received"
+    ],
+    "outbound_actions": [
+      "message.send"
+    ],
+    "modes": [
+      "polling"
+    ]
+  },
+  "permissions": {
+    "network": true,
+    "filesystem": false
+  }
+}

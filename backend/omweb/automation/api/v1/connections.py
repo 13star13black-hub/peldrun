@@ -777,11 +777,55 @@ async def grant_permissions_endpoint(
 
 
 
-@router.delete(
-    "/{connection_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary="Delete a connection",
+class UpdateConnectionConfigRequest(BaseModel):
+    """Body for ``PATCH /{id}/config``."""
+    model_config = ConfigDict(extra="forbid")
+    config: dict[str, Any]
+
+class UpdateConnectionConfigResponse(BaseModel):
+    """Body for ``PATCH /{id}/config``."""
+    connection_id: str
+    config: dict[str, Any]
+
+@router.patch(
+    "/{connection_id}/config",
+    response_model=UpdateConnectionConfigResponse,
+    summary="Update connection configuration",
 )
+async def update_connection_config_endpoint(
+    connection_id: str,
+    payload: UpdateConnectionConfigRequest,
+    db: DatabaseConfig = Depends(get_db_config),
+) -> UpdateConnectionConfigResponse:
+    """Update the ``config`` field of a connection.
+
+    Used to set channel_ids for Discord, or any other
+    connector-specific configuration.
+    """
+    async with db.session_factory() as sess:
+        try:
+            repo = SqlConnectorRepository(sess)
+            conn = await repo.get_connection(connection_id)
+            if conn is None:
+                raise NotFoundError(
+                    f"connection {connection_id} not found."
+                )
+            await repo.update_connection(
+                connection_id=connection_id,
+                expected_revision=conn.revision,
+                config=payload.config,
+                now_iso=to_iso(SystemClock().now()),
+            )
+            await sess.commit()
+            updated = await repo.get_connection(connection_id)
+        except Exception as exc:
+            await sess.rollback()
+            raise _http_from_error(exc) from exc
+
+    return UpdateConnectionConfigResponse(
+        connection_id=connection_id,
+        config=dict(updated.config or {}),
+    )
 async def delete_connection_endpoint(
     connection_id: str,
     expected_revision: Annotated[int, Query(...)],

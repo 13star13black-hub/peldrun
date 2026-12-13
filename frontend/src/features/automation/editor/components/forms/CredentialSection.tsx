@@ -50,6 +50,9 @@ export const CREDENTIAL_SLOTS: Record<string, CredentialSlot[]> = {
   "email.send": [
     { slot: "email", channelKind: "email", label: "Email Connection" },
   ],
+  "discord.sendMessage": [
+    { slot: "discord", channelKind: "discord", label: "Discord Connection" },
+  ],
 };
 
 /** Returns the slot list for a node type, or an empty array. */

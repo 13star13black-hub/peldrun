@@ -20,7 +20,7 @@
  * backend does not expose PATCH /connections on this build.
  */
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import {
@@ -34,6 +34,9 @@ import {
   ChevronUp,
   Lock,
   Activity,
+  Save,
+  Plus,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -46,6 +49,7 @@ import {
   useStartConnection,
   useStopConnection,
   useGrantPermissions,
+  useUpdateConnectionConfig,
 } from "@/features/automation/api/hooks";
 import { ConnectionSecretsPanel } from "@/features/automation/components/ConnectionSecretsPanel";
 import { ConnectionEventsSummary } from "@/features/automation/components/ConnectionEventsSummary";
@@ -322,21 +326,12 @@ export default function ConnectionDetailPage() {
         <ConnectionEventsSummary connectionId={connectionId} limit={5} />
       </div>
 
-      {/* Config (read-only) */}
-      <section className="mb-6 border border-border rounded-lg p-4">
-        <div className="flex items-center justify-between mb-2">
-          <h2 className="text-sm font-semibold">Configuration</h2>
-          <span
-            className="text-[10px] text-muted-foreground italic"
-            title="The backend does not expose PATCH /connections on this build."
-          >
-            Read-only (edit not supported yet)
-          </span>
-        </div>
-        <pre className="p-2 bg-muted/30 border border-border rounded text-xs overflow-x-auto max-h-60">
-          {JSON.stringify(conn.config ?? {}, null, 2)}
-        </pre>
-      </section>
+      {/* Config (editable) */}
+      <ConnectionConfigEditor
+        connectionId={connectionId}
+        config={conn.config ?? {}}
+        packageKey={pkg?.package_key}
+      />
 
       {/* Secrets */}
       <ConnectionSecretsPanel
@@ -344,6 +339,193 @@ export default function ConnectionDetailPage() {
         manifest={pkg?.manifest}
       />
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Config editor
+// ---------------------------------------------------------------------------
+
+/**
+ * Editable connection configuration.
+ *
+ * Discord gets a first-class "watched channels" editor because the REST
+ * API has no global inbox: the connector must be told exactly which
+ * channel ids to poll. Every other package falls back to a raw JSON
+ * textarea so future connectors need no frontend change.
+ *
+ * Saving issues ``PATCH /connections/{id}/config`` and then restarts the
+ * connector process: ``initialize()`` reads the config once at spawn
+ * time, so without a restart the new channels would only take effect on
+ * the next server boot.
+ */
+function ConnectionConfigEditor({
+  connectionId,
+  config,
+  packageKey,
+}: {
+  connectionId: string;
+  config: Record<string, unknown>;
+  packageKey?: string;
+}) {
+  const updateConfig = useUpdateConnectionConfig();
+  const start = useStartConnection();
+  const stop = useStopConnection();
+
+  const initialChannels = useMemo(() => {
+    const raw = config?.channel_ids;
+    if (Array.isArray(raw)) return raw.map(String);
+    if (typeof raw === "string" && raw.trim()) return [raw.trim()];
+    const single = config?.channel_id;
+    if (typeof single === "string" && single.trim()) return [single.trim()];
+    return [];
+  }, [config]);
+
+  const [channels, setChannels] = useState<string[]>(initialChannels);
+  const [jsonText, setJsonText] = useState(() =>
+    JSON.stringify(config ?? {}, null, 2),
+  );
+  const [jsonError, setJsonError] = useState<string | null>(null);
+
+  const isDiscord = packageKey === "discord";
+  const busy =
+    updateConfig.isPending || start.isPending || stop.isPending;
+
+  const persist = async (next: Record<string, unknown>) => {
+    try {
+      await updateConfig.mutateAsync({ id: connectionId, config: next });
+      await stop.mutateAsync(connectionId);
+      await start.mutateAsync(connectionId);
+      showToast.success("Configuration saved", "Connector restarted");
+    } catch (err) {
+      showToast.error(
+        "Failed to save",
+        err instanceof Error ? err.message : "Unknown error",
+      );
+    }
+  };
+
+  const handleSaveChannels = () => {
+    const cleaned = channels.map((c) => c.trim()).filter(Boolean);
+    const rest: Record<string, unknown> = { ...(config ?? {}) };
+    delete rest.channel_id;
+    void persist({ ...rest, channel_ids: cleaned });
+  };
+
+  const handleSaveJson = () => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch (err) {
+      setJsonError(err instanceof Error ? err.message : "Invalid JSON");
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      setJsonError("Config must be a JSON object");
+      return;
+    }
+    setJsonError(null);
+    void persist(parsed as Record<string, unknown>);
+  };
+
+  return (
+    <section className="mb-6 border border-border rounded-lg p-4">
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="text-sm font-semibold">Configuration</h2>
+        <span className="text-[10px] text-muted-foreground">
+          Saving restarts the connector
+        </span>
+      </div>
+
+      {isDiscord ? (
+        <div className="space-y-2">
+          <label className="block text-xs font-medium">
+            Watched channel IDs
+          </label>
+          <p className="text-[11px] text-muted-foreground">
+            Discord has no global inbox — the poller drains only the
+            channels listed here. Get an id from Discord via right-click
+            → Copy Channel ID (requires Developer Mode).
+          </p>
+          {channels.length === 0 && (
+            <div className="text-[11px] text-amber-600 dark:text-amber-400">
+              No channels configured yet — inbound polling is disabled.
+            </div>
+          )}
+          {channels.map((value, idx) => (
+            <div key={idx} className="flex items-center gap-2">
+              <input
+                value={value}
+                onChange={(e) =>
+                  setChannels((prev) =>
+                    prev.map((c, i) => (i === idx ? e.target.value : c)),
+                  )
+                }
+                placeholder="1557701528016392224"
+                className="flex-1 px-2.5 py-1.5 bg-background border border-border rounded-md text-sm font-mono"
+              />
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  setChannels((prev) => prev.filter((_, i) => i !== idx))
+                }
+                disabled={busy}
+                aria-label="Remove channel"
+              >
+                <Trash2 size={12} />
+              </Button>
+            </div>
+          ))}
+          <div className="flex items-center gap-2 pt-1">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setChannels((prev) => [...prev, ""])}
+              disabled={busy}
+              className="gap-1.5"
+            >
+              <Plus size={12} /> Add channel
+            </Button>
+            <Button
+              size="sm"
+              onClick={handleSaveChannels}
+              disabled={busy}
+              className="gap-1.5"
+            >
+              <Save size={12} />
+              {busy ? "Saving…" : "Save"}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <textarea
+            value={jsonText}
+            onChange={(e) => {
+              setJsonText(e.target.value);
+              setJsonError(null);
+            }}
+            rows={6}
+            className={`w-full p-2 bg-background border rounded text-xs font-mono ${
+              jsonError ? "border-destructive" : "border-border"
+            }`}
+          />
+          {jsonError && (
+            <div className="text-[11px] text-destructive">{jsonError}</div>
+          )}
+          <Button
+            size="sm"
+            onClick={handleSaveJson}
+            disabled={busy}
+            className="gap-1.5"
+          >
+            <Save size={12} />
+            {busy ? "Saving…" : "Save"}
+          </Button>
+        </div>
+      )}
+    </section>
   );
 }
 

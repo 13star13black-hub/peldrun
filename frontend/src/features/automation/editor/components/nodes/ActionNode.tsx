@@ -54,6 +54,7 @@ const LEGACY_LABELS: Record<string, string> = {
   "http.request": "HTTP Request",
   "telegram.sendMessage": "Send Telegram Message",
   "email.send": "Send Email",
+  "discord.sendMessage": "Send Discord Message",
   "ai.task": "AI Task",
 };
 
@@ -65,6 +66,7 @@ const LEGACY_LABELS: Record<string, string> = {
 const REQUIRES_CREDENTIAL = new Set([
   "telegram.sendMessage",
   "email.send",
+  "discord.sendMessage",
 ]);
 
 interface FallbackPort {
@@ -101,6 +103,10 @@ function buildSubtitle(
     case "telegram.sendMessage": {
       const chatStr = truncate(parameters.chat_id, 24);
       return chatStr ? `to ${chatStr}` : "No chat configured";
+    }
+    case "discord.sendMessage": {
+      const channelStr = truncate(parameters.channel_id, 24);
+      return channelStr ? `to ${channelStr}` : "No channel configured";
     }
     case "email.send": {
       const to = truncate(parameters.to, 28);

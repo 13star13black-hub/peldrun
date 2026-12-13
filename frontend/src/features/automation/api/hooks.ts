@@ -762,6 +762,25 @@ export function useGrantPermissions() {
   });
 }
 
+export function useUpdateConnectionConfig() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      config,
+    }: {
+      id: string;
+      config: Record<string, unknown>;
+    }) => automationApi.connections.updateConfig(id, config),
+    onSuccess: (_data, variables) => {
+      qc.invalidateQueries({ queryKey: automationKeys.connections.root });
+      qc.invalidateQueries({
+        queryKey: automationKeys.connections.detail(variables.id),
+      });
+    },
+  });
+}
+
 export function useSetConnectionSecret() {
   const qc = useQueryClient();
   return useMutation({

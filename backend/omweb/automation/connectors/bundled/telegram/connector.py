@@ -84,6 +84,8 @@ class TelegramConnector:
         self._bot_token: str | None = None
         self._offset: int = 0
         self._client: httpx.AsyncClient | None = None
+        self._watch_channels: list[str] = []
+        self._channel_offsets: dict[str, int] = {}
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -108,6 +110,27 @@ class TelegramConnector:
             self._offset = raw_offset
         else:
             self._offset = 0
+        # Discord REST has no global inbox: every fetch needs an
+        # explicit channel id. Operators declare the watched channels
+        # on the connection config (``channel_ids`` list or a single
+        # ``channel_id``). The poller then drains each one in turn.
+        raw_channels = config.get("channel_ids")
+        if raw_channels is None:
+            single = config.get("channel_id")
+            raw_channels = [single] if single else []
+        if isinstance(raw_channels, str):
+            raw_channels = [raw_channels]
+        self._watch_channels: list[str] = [
+            str(c).strip()
+            for c in raw_channels
+            if isinstance(c, (str, int)) and str(c).strip()
+        ]
+        # Per-channel cursor so a low-id channel is never skipped by a
+        # high-id channel's offset. Keyed by channel_id -> last message
+        # id (int).
+        self._channel_offsets: dict[str, int] = {
+            ch: 0 for ch in self._watch_channels
+        }
         # Re-create the client if initialize is ever called a
         # second time -- the runner guards against this, but
         # being defensive here costs nothing.

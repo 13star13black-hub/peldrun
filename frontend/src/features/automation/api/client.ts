@@ -432,6 +432,11 @@ export const automationApi = {
         `connections/${id}/permissions`,
         { method: "POST", body: JSON.stringify(body) },
       ),
+    updateConfig: (id: string, config: Record<string, unknown>) =>
+      request<{ connection_id: string; config: Record<string, unknown> }>(
+        `connections/${id}/config`,
+        { method: "PATCH", body: JSON.stringify({ config }) },
+      ),
     setSecret: (id: string, secretKey: string, body: Schemas["SetSecretRequest"]) =>
       request<Schemas["SetSecretResponse"]>(
         `connections/${id}/secrets/${encodeURIComponent(secretKey)}`,

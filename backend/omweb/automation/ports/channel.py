@@ -65,6 +65,7 @@ ChannelKind = Literal[
     "webhook",
     "max",
     "fake",
+    "discord",
 ]
 
 

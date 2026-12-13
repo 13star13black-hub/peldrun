@@ -69,6 +69,8 @@ def _infer_channel_kind(package_key: str) -> str | None:
         return "email"
     if "max" in pk:
         return "max"
+    if "discord" in pk:
+        return "discord"
     return None
 
 

@@ -166,6 +166,7 @@ async def execute_startup(app: FastAPI):
         from omweb.automation.adapters.channels.telegram import TelegramChannel
         from omweb.automation.adapters.channels.email import EmailChannel
         from omweb.automation.adapters.channels.max import MaxChannel
+        from omweb.automation.adapters.channels.discord import DiscordChannel
         from omweb.automation.connectors.supervisor import ConnectorSupervisor
         from omweb.automation.workers.outbox_worker import OutboxWorker
         from omweb.automation.adapters.persistence.repositories.connector_repo import SqlConnectorRepository
@@ -211,11 +212,13 @@ async def execute_startup(app: FastAPI):
         _telegram_channel = TelegramChannel(runtime=_connector_runtime, package_resolver=_resolve_package)
         _email_channel = EmailChannel(runtime=_connector_runtime, package_resolver=_resolve_package)
         _max_channel = MaxChannel(runtime=_connector_runtime, package_resolver=_resolve_package)
+        _discord_channel = DiscordChannel(runtime=_connector_runtime, package_resolver=_resolve_package)
 
         def _resolve_channel(kind: str):
             if kind == "telegram": return _telegram_channel
             if kind == "email": return _email_channel
             if kind == "max": return _max_channel
+            if kind == "discord": return _discord_channel
             raise ValueError(f"unknown channel_kind: {kind}")
 
         _outbox_worker = OutboxWorker(db_config=_automation_db, worker_id="outbox-worker-main", channel_resolver=_resolve_channel)
@@ -286,6 +289,7 @@ async def execute_startup(app: FastAPI):
         from omweb.automation.builtins.integrations.email import register_email_nodes
         from omweb.automation.builtins.integrations.http import register_http_nodes
         from omweb.automation.builtins.integrations.telegram import register_telegram_nodes
+        from omweb.automation.builtins.integrations.discord import register_discord_nodes
         from omweb.automation.builtins.integrations.agent import register_agent_nodes
         from omweb.automation.builtins.integrations.web_search import register_web_search_nodes
         from omweb.automation.builtins.integrations.tools_provider import register_tools_provider_nodes
@@ -303,6 +307,7 @@ async def execute_startup(app: FastAPI):
 
         register_http_nodes(_node_catalog)
         register_telegram_nodes(_node_catalog)
+        register_discord_nodes(_node_catalog)
         register_email_nodes(_node_catalog)
         register_ai_nodes(_node_catalog)
         register_agent_nodes(_node_catalog)
