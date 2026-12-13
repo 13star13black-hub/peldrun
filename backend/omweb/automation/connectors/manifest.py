@@ -66,7 +66,7 @@ SUPPORTED_AUTH_TYPES: frozenset[str] = frozenset(
 )
 
 SUPPORTED_MODES: frozenset[str] = frozenset(
-    {"polling", "webhook", "manual", "none"}
+    {"polling", "webhook", "manual", "none", "gateway"}
 )
 
 

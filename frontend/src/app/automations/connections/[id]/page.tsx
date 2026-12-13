@@ -440,16 +440,17 @@ function ConnectionConfigEditor({
       {isDiscord ? (
         <div className="space-y-2">
           <label className="block text-xs font-medium">
-            Watched channel IDs
+            Channel allowlist (optional)
           </label>
           <p className="text-[11px] text-muted-foreground">
-            Discord has no global inbox — the poller drains only the
-            channels listed here. Get an id from Discord via right-click
-            → Copy Channel ID (requires Developer Mode).
+            Gateway mode receives messages from every channel the bot can
+            see. Leave this empty to accept all of them, or list specific
+            channel ids to restrict inbound to those channels. Get an id
+            via right-click → Copy Channel ID (Developer Mode).
           </p>
           {channels.length === 0 && (
-            <div className="text-[11px] text-amber-600 dark:text-amber-400">
-              No channels configured yet — inbound polling is disabled.
+            <div className="text-[11px] text-emerald-600 dark:text-emerald-400">
+              Empty allowlist — accepting messages from all channels.
             </div>
           )}
           {channels.map((value, idx) => (
