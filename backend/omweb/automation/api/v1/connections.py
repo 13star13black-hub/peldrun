@@ -187,7 +187,13 @@ class TestConnectionRequest(BaseModel):
 
     channel_kind: (
         Literal[
-            "telegram", "email", "webhook", "fake", "max", "discord"
+            "telegram",
+            "email",
+            "webhook",
+            "fake",
+            "max",
+            "discord",
+            "slack",
         ]
         | None
     ) = None

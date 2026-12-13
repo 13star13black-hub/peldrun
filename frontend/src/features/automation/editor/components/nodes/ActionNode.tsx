@@ -55,6 +55,7 @@ const LEGACY_LABELS: Record<string, string> = {
   "telegram.sendMessage": "Send Telegram Message",
   "email.send": "Send Email",
   "discord.sendMessage": "Send Discord Message",
+  "slack.sendMessage": "Send Slack Message",
   "ai.task": "AI Task",
 };
 
@@ -68,6 +69,7 @@ const REQUIRES_CREDENTIAL = new Set([
   "email.send",
   "discord.sendMessage",
   "max.sendMessage",
+  "slack.sendMessage",
 ]);
 
 interface FallbackPort {
@@ -112,6 +114,10 @@ function buildSubtitle(
     case "email.send": {
       const to = truncate(parameters.to, 28);
       return to ? `to ${to}` : "No recipient";
+    }
+    case "slack.sendMessage": {
+      const channelStr = truncate(parameters.channel, 24);
+      return channelStr ? `to ${channelStr}` : "Reply to origin channel";
     }
     case "ai.task": {
       const prompt =

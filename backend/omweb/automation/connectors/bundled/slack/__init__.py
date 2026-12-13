@@ -1,0 +1,1 @@
+"""Bundled Slack connector package."""

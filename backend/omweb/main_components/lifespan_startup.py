@@ -166,6 +166,7 @@ async def execute_startup(app: FastAPI):
         from omweb.automation.adapters.channels.telegram import TelegramChannel
         from omweb.automation.adapters.channels.email import EmailChannel
         from omweb.automation.adapters.channels.max import MaxChannel
+        from omweb.automation.adapters.channels.slack import SlackChannel
         from omweb.automation.adapters.channels.discord import DiscordChannel
         from omweb.automation.connectors.supervisor import ConnectorSupervisor
         from omweb.automation.workers.outbox_worker import OutboxWorker
@@ -212,12 +213,14 @@ async def execute_startup(app: FastAPI):
         _telegram_channel = TelegramChannel(runtime=_connector_runtime, package_resolver=_resolve_package)
         _email_channel = EmailChannel(runtime=_connector_runtime, package_resolver=_resolve_package)
         _max_channel = MaxChannel(runtime=_connector_runtime, package_resolver=_resolve_package)
+        _slack_channel = SlackChannel(runtime=_connector_runtime, package_resolver=_resolve_package)
         _discord_channel = DiscordChannel(runtime=_connector_runtime, package_resolver=_resolve_package)
 
         def _resolve_channel(kind: str):
             if kind == "telegram": return _telegram_channel
             if kind == "email": return _email_channel
             if kind == "max": return _max_channel
+            if kind == "slack": return _slack_channel
             if kind == "discord": return _discord_channel
             raise ValueError(f"unknown channel_kind: {kind}")
 
@@ -301,6 +304,7 @@ async def execute_startup(app: FastAPI):
         from omweb.automation.builtins.integrations.notebook import register_notebook_list_nodes, register_notebook_read_nodes
         from omweb.automation.builtins.integrations.memory_read import register_memory_read_nodes
         from omweb.automation.builtins.integrations.max import register_max_nodes
+        from omweb.automation.builtins.integrations.slack import register_slack_nodes
         from omweb.automation.builtins.integrations.case_create import (
             register_case_create_nodes,
         )
@@ -322,6 +326,7 @@ async def execute_startup(app: FastAPI):
         register_notebook_read_nodes(_node_catalog)
         register_memory_read_nodes(_node_catalog)
         register_max_nodes(_node_catalog)
+        register_slack_nodes(_node_catalog)
         register_case_create_nodes(_node_catalog)
         set_runtime_catalog(_node_catalog)
         logger.info("Node catalog initialized: %d node definition(s) registered.", len(_node_catalog))

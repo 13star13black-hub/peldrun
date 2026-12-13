@@ -56,6 +56,9 @@ export const CREDENTIAL_SLOTS: Record<string, CredentialSlot[]> = {
   "max.sendMessage": [
     { slot: "max", channelKind: "max", label: "MAX Connection" },
   ],
+  "slack.sendMessage": [
+    { slot: "slack", channelKind: "slack", label: "Slack Connection" },
+  ],
 };
 
 /** Returns the slot list for a node type, or an empty array. */

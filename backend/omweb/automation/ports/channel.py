@@ -66,6 +66,7 @@ ChannelKind = Literal[
     "max",
     "fake",
     "discord",
+    "slack",
 ]
 
 
