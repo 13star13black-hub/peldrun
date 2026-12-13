@@ -1,0 +1,44 @@
+{
+  "id": "slack",
+  "name": "Slack",
+  "version": "1.0.0",
+  "api_contract": "peldrun.connector.v1",
+  "icon_name": "slack",
+  "brand_color": "#4A154B",
+  "runtime": {
+    "type": "python",
+    "entry_point": "omweb.automation.connectors.bundled.slack.connector:SlackConnector"
+  },
+  "auth": {
+    "type": "bot_token",
+    "fields": [
+      {
+        "key": "bot_token",
+        "label": "Bot Token (xoxb-)",
+        "required": true,
+        "secret": true,
+        "type": "password",
+        "placeholder": "xoxb-0000000000-0000000000000-00000000000",
+        "description": "OAuth & Permissions -> Bot User OAuth Token. Requires chat:write and the conversations history scopes."
+      },
+      {
+        "key": "app_token",
+        "label": "App-Level Token (xapp-)",
+        "required": false,
+        "secret": true,
+        "type": "password",
+        "placeholder": "xapp-1-A0000000-0000000000000-00000000",
+        "description": "Basic Information -> App-Level Tokens with the connections:write scope. Required for Socket Mode (real-time). Leave empty only when using polling mode."
+      }
+    ]
+  },
+  "capabilities": {
+    "inbound_events": ["message.received"],
+    "outbound_actions": ["message.send"],
+    "modes": ["gateway", "polling"]
+  },
+  "permissions": {
+    "network": true,
+    "filesystem": false
+  }
+}
