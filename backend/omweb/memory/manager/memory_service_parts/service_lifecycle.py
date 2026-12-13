@@ -2,13 +2,17 @@
 """
 PELDRUN Memory Platform - MemoryService lifecycle.
 
-Owns ``ainitialize``, ``aclose`` and the process-wide LLM concurrency
-application. Boot/shutdown ORDER is load-bearing; the comments below are
-the original ones and describe it.
+Owns ``ainitialize``, ``aclose``, the process-wide LLM concurrency
+application, and the ``purge_scope`` admin operation (which the chat /
+project deletion flow uses to hard-delete a scope's memories). Boot /
+shutdown ORDER is load-bearing; the comments below are the original
+ones and describe it.
 """
 from __future__ import annotations
 
 import logging
+
+from peldrun.memory.domain.enums import MemoryScope
 
 logger = logging.getLogger("omweb.memory.manager.service")
 
@@ -185,3 +189,67 @@ class ServiceLifecycleMixin:
                 "MemoryService: could not apply llm_max_concurrency "
                 "(defaulting to serialized calls): %s", exc,
             )
+
+    # ------------------------------------------------------------------
+    # Scope purge (admin / deletion-coordinator entry point)
+    # ------------------------------------------------------------------
+    async def purge_scope(
+        self,
+        scope_type: MemoryScope,
+        scope_id: str,
+    ) -> int:
+        """Hard-delete every memory entry owned by a scope.
+
+        Used by the chat / project deletion flow
+        (``routers/chats.py``) to guarantee that deleting the chat
+        also deletes its memories -- the missing step that previously
+        left ghost memories behind.
+
+        Delegates to ``self.provider.purge_scope``. The provider is
+        the single component that knows whether vector / graph
+        backends also need to be purged (SQLite + vector + graph in
+        hybrid mode; SQLite only in the default FTS-only mode).
+
+        Parameters
+        ----------
+        scope_type
+            ``MemoryScope.CHAT`` for a chat, ``MemoryScope.PROJECT``
+            for a project, ``MemoryScope.USER`` for explicit user-
+            scope deletion. Must be one of those members; passing
+            ``MemoryScope.AGENT`` is allowed by the type system but
+            currently only ``CHAT`` and ``PROJECT`` have live
+            callers.
+        scope_id
+            The concrete scope id (``chat_id``, ``project_id``, or
+            ``user_id``). Must be non-empty; the underlying
+            repository raises ``MemoryValidationError`` otherwise.
+
+        Returns
+        -------
+        int
+            The number of primary memory rows removed. ``0`` means
+            the scope was already empty -- a valid success result,
+            not a failure. The caller MUST NOT interpret ``0`` as
+            "purge failed": it means "no work to do".
+
+        Raises
+        ------
+        RuntimeError
+            When the service has not been initialized. The caller
+            has a programming error (the lifespan hook must call
+            ``ainitialize`` first); this is not a runtime failure
+            the deletion coordinator should swallow.
+        MemoryUnavailableError
+            When the underlying provider cannot execute the purge
+            (backend down, disk full, provider not open). The
+            caller MUST treat a raise as "purge did not complete"
+            and NOT proceed with chat / project deletion -- the
+            fail-closed policy is the whole point of adding this
+            method to the deletion flow.
+        """
+        if not self._initialized:
+            raise RuntimeError(
+                "MemoryService is not initialized. Call ainitialize() "
+                "before purge_scope()."
+            )
+        return await self.provider.purge_scope(scope_type, scope_id)

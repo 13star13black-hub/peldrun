@@ -29,6 +29,150 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+# ============================================================================
+# Memory Purge Helpers
+#
+# The chat deletion flow MUST also delete the chat's memories. Without
+# this, memories extracted from a deleted chat become "ghosts" -- still
+# stored under ``chat:<id>`` scope and readable if a future chat reuses
+# the same id (rare but possible). The helper below does the purge in a
+# FAIL-CLOSED way:
+#
+#   * If memory is disabled (NullProvider) -> skip; nothing to purge.
+#   * If memory is enabled but purge raises -> abort the chat deletion
+#     (raise HTTP 500); the user retries later. This is stricter than
+#     "best effort" because orphaned memories are a correctness bug,
+#     not a UX nicety.
+#   * If memory is enabled and purge succeeds -> return the row count
+#     for logging; the caller proceeds with the file deletion.
+# ============================================================================
+
+
+def _get_memory_service():
+    """Return the live ``MemoryService`` singleton, or ``None``.
+
+    The service is created by the application lifespan hook. This
+    helper tries several well-known import paths so that the router
+    does not hard-depend on any one of them; the deletion flow must
+    keep working even when the memory subsystem is temporarily
+    unavailable (e.g. test harnesses that wire only the chat engine).
+
+    Returning ``None`` is treated by callers as "memory is not
+    wired in this deployment" -- they log and continue with the
+    file deletion. Returning a live service lets them try the
+    purge and observe its success / failure explicitly.
+    """
+    # Path 1: factory function (the canonical accessor in
+    # ``omweb.memory.manager.memory_service``).
+    try:
+        from omweb.memory.manager.memory_service import (
+            get_memory_service,
+        )
+        svc = get_memory_service()
+        if svc is not None:
+            return svc
+    except (ImportError, RuntimeError, AttributeError):
+        pass
+
+    # Path 2: module-level singleton (some deployments export
+    # the instance directly instead of a getter).
+    try:
+        from omweb.memory.manager.memory_service import (
+            memory_service,
+        )
+        return memory_service
+    except (ImportError, AttributeError):
+        pass
+
+    return None
+
+
+async def _purge_chat_memory(chat_id: str) -> None:
+    """Purge chat-scoped memory before deleting the chat files.
+
+    Called from ``delete_single_chat`` BEFORE
+    ``chat_storage_engine.deep_delete_chat``. See the module-level
+    comment block above for the fail-closed rationale.
+
+    Raises
+    ------
+    HTTPException
+        ``500`` when the memory subsystem is ENABLED (provider is
+        open) but the purge itself raises. This aborts the chat
+        deletion so that the user can retry -- better than leaving
+        orphaned memories behind.
+    """
+    # Local imports keep the module importable even when the
+    # memory subsystem is not installed (test harnesses, headless
+    # CLI tools).
+    from peldrun.memory.domain.enums import MemoryScope
+    from peldrun.memory.domain.errors import MemoryUnavailableError
+
+    mem_svc = _get_memory_service()
+    if mem_svc is None:
+        logger.debug(
+            "Chat delete: memory service is not wired in this "
+            "deployment; skipping chat-scoped memory purge for "
+            "chat %r.",
+            chat_id,
+        )
+        return
+
+    # ---- Check whether memory is actually enabled ----------------
+    # A NullProvider's is_open() returns False, meaning no memory
+    # exists to purge. Any exception during this check means the
+    # provider state is unknown -- log and proceed with the
+    # deletion (fail-open on check-only failure; the actual purge
+    # still fails-closed below if enabled).
+    try:
+        provider_open = await mem_svc.provider.is_open()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Chat delete: could not inspect memory provider state "
+            "for chat %r; skipping memory purge. Reason: %s",
+            chat_id,
+            exc,
+        )
+        return
+
+    if not provider_open:
+        logger.debug(
+            "Chat delete: memory provider is not open; skipping "
+            "purge for chat %r.",
+            chat_id,
+        )
+        return
+
+    # ---- Provider is enabled: purge and fail-closed on error -----
+    try:
+        purged = await mem_svc.purge_scope(MemoryScope.CHAT, chat_id)
+        logger.info(
+            "Chat delete: purged %d memory ent(ies) for chat %r.",
+            purged,
+            chat_id,
+        )
+    except MemoryUnavailableError as exc:
+        # Provider was open but the purge failed at the backend
+        # level (disk full, DB locked, etc). Abort the deletion
+        # so that we do not orphan the memories.
+        logger.error(
+            "Chat delete: memory purge failed for chat %r; "
+            "aborting chat deletion to keep state consistent. "
+            "Cause: %s",
+            chat_id,
+            exc,
+            exc_info=True,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"Failed to purge memory for chat '{chat_id}'. "
+                f"The chat was NOT deleted to prevent orphaned "
+                f"memories. Please retry the deletion."
+            ),
+        ) from exc
+
+
 class ChatCreateRequest(BaseModel):
     project_id: Optional[str] = "default_project"
     title: Optional[str] = "New Session"
@@ -591,6 +735,14 @@ async def delete_single_chat(
                 f"Stop the run or wait for it to complete before deleting."
             ),
         )
+
+    # ---- Purge chat-scoped memory BEFORE deleting the files ----
+    # Fail-closed: if the memory subsystem is enabled but the
+    # purge fails, we must NOT delete the chat files -- otherwise
+    # the memories become orphans under ``chat:<id>`` scope and
+    # survive the deletion. See ``_purge_chat_memory`` for the
+    # full rationale.
+    await _purge_chat_memory(chat_id)
 
     res = chat_storage_engine.deep_delete_chat(chat_id)
 

@@ -659,38 +659,38 @@ class MemorySearchTool:
     ) -> List[str]:
         """Return the list of ``"<scope_type>:<scope_id>"`` refs to search.
 
-        Four modes, in priority order:
+        Two modes, in priority order:
 
           1. **Explicit.** Both ``scope_type`` and ``scope_id``
              supplied. Search is restricted to EXACTLY this
              scope. Used by UI actions like "find in this
              project only".
 
-          2. **Project context.** No explicit scope, but
-             ``project_id`` supplied. Search is restricted to
-             EXACTLY ``project:<project_id>``. This is the
-             operator-facing isolation rule: a run that is
-             inside a project must NOT see user-scoped
-             memories or memories from other projects.
+          2. **Contextual.** Delegates to ``resolve_scope_refs``
+             (P1.1) with ``mode="context"``. Produces the same
+             scope set as per-turn retrieval:
+               * Project chat:  ``[user, project]`` (or
+                                 ``[project]`` alone when
+                                 ``user_scope_in_projects`` is
+                                 ``"isolated"``).
+               * Standalone chat: ``[user, chat]``.
+               * No context: ``[user]``.
 
-          3. **Chat context.** No explicit scope and no
-             ``project_id``, but ``chat_id`` supplied. Search
-             is restricted to EXACTLY ``chat:<chat_id>`` —
-             same isolation reasoning as project context.
-
-          4. **User fallback.** No explicit scope, project, or
-             chat. Delegates to ``resolve_scope_refs`` (P1.1),
-             which yields ``user:<user_id>`` or
-             ``user:default``.
+             This makes the search tool AND per-turn injection
+             agree on the visible scope set, so a fact the
+             model sees in its prompt is always re-findable
+             via ``memory_search``. Any divergence between the
+             two would produce the "sees but cannot find"
+             failure mode.
 
         Note on the difference from ``memory_save``'s resolver:
         save uses ``resolve_scope`` (returns ONE scope — the
-        innermost). Search also produces ONE scope in the
-        explicit, project, and chat branches above; only the
-        user fallback may yield more than one ref. Retrieval
-        and persistence must agree on where a memory lives,
-        otherwise a save followed by a search would silently
-        miss.
+        innermost — because a write must target a single
+        owner). Search uses ``resolve_scope_refs`` (returns a
+        SET because a read wants every scope the caller may
+        see). The asymmetry is intentional and reflects the
+        read/write contract: writes pick an owner, reads
+        select a visible set.
 
         Raises
         ------
@@ -720,29 +720,37 @@ class MemorySearchTool:
                 raise ValueError("scope_id must be non-empty")
             return [f"{resolved_type.value}:{scope_id.strip()}"]
 
-        # Branch 2: project context (search ONLY this project).
+        # Branches 2-4: contextual resolution via mode="context".
         #
-        # Isolation rule: a run that is inside a project must
-        # not see user-level memories or memories from other
-        # projects. Returning the single project ref is
-        # intentional -- see the docstring's note on the
-        # ``memory_save`` resolver asymmetry.
+        # This mirrors MemoryService.retrieve, so the search tool
+        # sees the SAME scope set as the automatic per-turn
+        # injection. Without this, calling memory_search from inside
+        # a chat could MISS user-scope memories that the per-turn
+        # pipeline already injected -- the model would see facts in
+        # its prompt but be unable to re-find them via the tool,
+        # which is exactly the "amnesiac on recall" failure mode
+        # this session was set out to fix.
+        #
+        # ``user_scope_in_projects`` (from MemorySettings) is
+        # honored here: an ``isolated`` project excludes user scope;
+        # ``inherit`` (the default) includes it. The chat-only and
+        # user-fallback paths always include user scope (there is no
+        # project to isolate from).
+        include_user = True
         if project_id is not None and project_id.strip():
-            return [f"project:{project_id.strip()}"]
+            normalized_pid = project_id.strip()
+            if normalized_pid != "default_project":
+                user_scope_setting = getattr(
+                    self._settings, "user_scope_in_projects", "inherit"
+                )
+                include_user = user_scope_setting != "isolated"
 
-        # Branch 3: chat context (search ONLY this chat).
-        if chat_id is not None and chat_id.strip():
-            return [f"chat:{chat_id.strip()}"]
-
-        # Branch 4: user fallback.
-        #
-        # ``resolve_scope_refs`` always returns at least
-        # ``["user:default"]``, so this never returns []. The
-        # caller's empty-check downstream is purely defensive.
         return resolve_scope_refs(
             chat_id=chat_id,
             project_id=project_id,
             user_id=user_id,
+            include_user=include_user,
+            mode="context",
         )
 
 

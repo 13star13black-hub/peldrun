@@ -88,7 +88,7 @@ Design invariants
 
 from __future__ import annotations
 
-from typing import Final, List, Optional
+from typing import Final, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -370,6 +370,7 @@ def resolve_scope_refs(
     agent_id: Optional[str] = None,
     default_user_id: str = _DEFAULT_USER_ID,
     include_user: bool = True,
+    mode: Literal["context", "all"] = "context",
 ) -> List[str]:
     """Materialize the complete set of applicable scope refs.
 
@@ -400,6 +401,17 @@ def resolve_scope_refs(
       → agent), matching ``MemoryScope.precedence``. Callers MUST
       NOT re-sort -- the ordering is part of the contract with
       P1.5 (injection labels) and P1.9 (attribution).
+    * **``mode`` selects how the CONTEXT scope is materialized.**
+      ``mode="context"`` (the default, the correct choice for
+      every per-turn retrieval) returns at most ONE context scope:
+      PROJECT when a real project is present, otherwise CHAT when
+      a chat_id is present. ``mode="all"`` returns every
+      applicable scope (PROJECT *and* CHAT *and* AGENT when all
+      are present); it exists for administrative / diagnostic
+      callers that explicitly need the union, and MUST NOT be
+      used by per-turn retrieval because it would let a project
+      chat read its own ``chat:`` scope (which the project chat
+      is not supposed to own).
 
     Returns
     -------
@@ -425,6 +437,12 @@ def resolve_scope_refs(
     The construction cost is negligible compared to the SQLite
     query the result will feed.
     """
+    if mode not in ("context", "all"):
+        raise ValueError(
+            f"resolve_scope_refs: mode must be 'context' or 'all', "
+            f"got {mode!r}"
+        )
+
     refs: List[MemoryScopeRef] = []
 
     # --- User scope (included unless isolated) -------------------------
@@ -459,11 +477,22 @@ def resolve_scope_refs(
             )
         )
 
-    # --- Project scope (optional) -------------------------------------
+    # --- Context scope: PROJECT XOR CHAT in "context" mode -----------
     # [G3] Normalize: "default_project" and empty strings are treated
     # as "no project scope". This prevents the sentinel from creating
     # a phantom project scope that retrieval would search but extraction
     # would never populate correctly.
+    #
+    # [G4] In ``mode="context"`` (the per-turn default) the context
+    # scope is EXACTLY ONE of PROJECT or CHAT, never both:
+    #   * a project chat is scoped to (PROJECT, project_id); its
+    #     chat_id is NOT added as a CHAT scope, because chat scope
+    #     inside a project has no owner -- chat memories live in the
+    #     project scope, not per-chat.
+    #   * a standalone chat is scoped to (CHAT, chat_id); no project
+    #     is present so no PROJECT scope is added.
+    # In ``mode="all"`` (administrative / diagnostic) both may be
+    # present, because the caller explicitly asked for the union.
     pid = normalize_project_id(project_id)
     if pid is not None:
         refs.append(
@@ -474,7 +503,11 @@ def resolve_scope_refs(
         )
 
     # --- Chat scope (optional) ----------------------------------------
-    if chat_id is not None:
+    # Skipped entirely when a real project is present AND we are in
+    # "context" mode: the project owns its chats' memories, and a
+    # chat_id inside a project is not a separate scope.
+    _include_chat = mode == "all" or pid is None
+    if _include_chat and chat_id is not None:
         cid = chat_id.strip()
         if cid:
             refs.append(

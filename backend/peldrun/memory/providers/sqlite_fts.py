@@ -79,6 +79,7 @@ from peldrun.memory.domain import (
     MemoryEntry,
     MemoryUnavailableError,
 )
+from peldrun.memory.domain.enums import MemoryScope
 from peldrun.memory.providers.base import BaseMemoryProvider
 
 
@@ -343,6 +344,35 @@ class SqliteFtsProvider(BaseMemoryProvider):
         """
         repo = self._require_repository()
         await repo.mark_used(memory_ids)
+
+    async def purge_scope(
+        self,
+        scope_type: MemoryScope,
+        scope_id: str,
+    ) -> int:
+        """Delegate to ``SqliteMemoryRepository.purge_scope``.
+
+        Hard-deletes every memory entry owned by
+        ``(scope_type, scope_id)``. Called by the chat / project
+        deletion flow (via ``MemoryService.purge_scope``).
+
+        Returns the number of rows removed. ``0`` means the scope
+        was already empty (a valid success result, not an error).
+
+        The FTS index cleanup is handled by the repository's
+        delete trigger, so callers do not need to purge the
+        index separately.
+
+        Raises
+        ------
+        MemoryUnavailableError
+            When the provider is not open, or the backend cannot
+            execute the delete. The caller (deletion coordinator)
+            MUST treat this as "purge did not complete" and keep
+            the chat / project deletion aborted.
+        """
+        repo = self._require_repository()
+        return await repo.purge_scope(scope_type, scope_id)
 
     # ------------------------------------------------------------------
     # Extended (non-protocol) API -- UI + administrative operations

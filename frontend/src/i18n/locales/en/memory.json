@@ -319,10 +319,14 @@
       "count_one": "{{count}} memory",
       "count_other": "{{count}} memories"
     },
+    "sessions": {
+      "empty": "No standalone chats yet"
+    },
     "scopeSidebar": {
       "title": "Scopes",
       "personal": "Personal",
       "projects": "Projects",
+      "sessions": "Sessions",
       "chats": "Chats",
       "agents": "Agents"
     }

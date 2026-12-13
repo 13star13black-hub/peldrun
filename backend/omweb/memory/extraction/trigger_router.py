@@ -104,6 +104,7 @@ from peldrun.memory.domain.enums import (
     ExtractionTrigger,
     MemoryScope,
 )
+from peldrun.memory.domain.scope import normalize_project_id
 
 
 logger = logging.getLogger(
@@ -707,67 +708,24 @@ def _derive_scope(
     Rules
     -----
       * Real project       -> (PROJECT, project_id)
-      * "Regular" chat     -> (USER, "default")
+      * Standalone chat    -> (CHAT, chat_id)
 
-    What counts as a "regular" chat
-    -------------------------------
-    Two situations:
+    User-scope memories are NEVER derived implicitly from a chat.
+    They are written only through the explicit save / promotion
+    path. This is the fix for the pre-existing behaviour where
+    every standalone-chat extraction landed in ``user:default``,
+    leaking chat memories across unrelated chats.
 
-      1. ``project_id`` is ``None`` / empty.
-      2. ``project_id`` is the conventional sentinel
-         ``"default_project"`` -- the bucket every standalone
-         chat is auto-assigned to at session-creation time.
-
-    In both cases the operator has not put the chat into a
-    SPECIFIC project. Memories extracted from such chats are
-    about the USER (name, preferences, recurring facts) -- not
-    about a "project". Scoping them to ``project:default_project``
-    would:
-
-      * make them invisible to any chat whose ``project_id`` is
-        ``None`` (a state the codebase still produces), and
-      * make them invisible to any FUTURE chat that the operator
-        creates without first assigning a project.
-
-    User-scoping them solves both problems: every retrieval
-    path unconditionally includes ``user:default`` in
-    ``resolve_scope_refs`` (see ``peldrun.memory.domain.scope``),
-    so a memory extracted from any regular chat is immediately
-    available in every future chat.
-
-    Why ``USER`` and not ``CHAT``
-    -----------------------------
-    ``CHAT:<chat_id>`` would isolate memories to the ONE
-    conversation that produced them. That defeats the entire
-    purpose of persistent memory ("I told you my name
-    yesterday; you should know it today"). The user-scope
-    contract is exactly "durable facts about the person, not
-    about a project" -- which is what regular-chat extraction
-    actually produces.
-
-    Real projects keep their own scope
-    ----------------------------------
-    When the operator has actually created a project and
-    placed chats into it, memories about THAT project must
-    stay isolated -- ``project:<id>`` is the correct scope,
-    and this function preserves it.
-
-    The ``"default_project"`` sentinel
-    ----------------------------------
-    Hardcoded deliberately: it is a SYSTEM constant (see
-    ``project_manager.DEFAULT_PROJECT_ID`` at the backend
-    level), not a user-visible name. Making it configurable
-    would be over-engineering for a value that has never
-    changed in the codebase's history. If a future refactor
-    renames it, one search-and-replace here is cheaper than
-    a settings migration.
+    The ``"default_project"`` sentinel is normalized to "no real
+    project" by ``normalize_project_id`` -- the SAME rule enforced
+    everywhere else. A chat whose ``project_id`` is either ``None``,
+    empty, whitespace, or the sentinel is treated as standalone
+    and scoped to ``(CHAT, chat_id)``.
     """
-    # Sentinel: the auto-assigned "no real project" bucket.
-    _DEFAULT_PROJECT_SENTINEL = "default_project"
-
-    if project_id and project_id != _DEFAULT_PROJECT_SENTINEL:
-        return MemoryScope.PROJECT, project_id
-    return MemoryScope.USER, "default"
+    normalized_pid = normalize_project_id(project_id)
+    if normalized_pid is not None:
+        return MemoryScope.PROJECT, normalized_pid
+    return MemoryScope.CHAT, chat_id
 
 
 async def compute_snapshot_from_file_async(

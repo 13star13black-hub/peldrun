@@ -323,10 +323,14 @@
       "count_many": "{{count}} ذكرى",
       "count_other": "{{count}} ذكرى"
     },
+    "sessions": {
+      "empty": "لا توجد جلسات بعد"
+    },
     "scopeSidebar": {
       "title": "النطاقات",
       "personal": "شخصية",
       "projects": "المشاريع",
+      "sessions": "الجلسات",
       "chats": "المحادثات",
       "agents": "الوكلاء"
     }

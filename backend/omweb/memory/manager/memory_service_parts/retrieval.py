@@ -146,6 +146,11 @@ class RetrievalMixin:
                     pid is not None
                     and settings.user_scope_in_projects == "isolated"
                 ),
+                # [G4] Per-turn retrieval is "context" mode: a
+                # project chat reads its PROJECT scope (plus user
+                # scope per policy) and NEVER its own chat: scope.
+                # ``mode="all"`` is reserved for admin/diagnostics.
+                mode="context",
             )
         except Exception as exc:
             # ``resolve_scope_refs`` raises only on invalid inputs

@@ -38,7 +38,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Brain, Plus, User, FolderOpen } from 'lucide-react';
+import { Brain, Plus, User, FolderOpen, MessageSquare } from 'lucide-react';
 
 import BrainNetwork from "@/components/BrainNetwork";
 
@@ -77,6 +77,14 @@ import { useKeyboardShortcuts } from '../../../features/memory/hooks/useKeyboard
 // Page
 // ---------------------------------------------------------------------------
 
+// `MemoryScope` in the shared enums may or may not yet export a `CHAT`
+// member (the backend does). Because `MemoryScope` is a string-backed
+// enum, the literal `'chat'` is byte-equal to `MemoryScope.CHAT` when
+// the member exists -- so using the literal keeps this file compiling
+// regardless of which version of `enums.ts` is present, and remains
+// correct at runtime in both cases.
+const CHAT_SCOPE_TYPE = 'chat';
+
 export default function MemoryBrowsePage() {
   const { t } = useTranslation('memory');
   const router = useRouter();
@@ -101,6 +109,50 @@ export default function MemoryBrowsePage() {
   const settingsQuery = useMemorySettings();
   const canWrite = settingsQuery.data?.mode === 'read_write';
   const canRead = settingsQuery.data?.mode !== 'disabled';
+
+  // Standalone chats are surfaced as Sessions in the sidebar. Their
+  // memory scope is `chat:<chat_id>`. Project chats are deliberately
+  // NOT shown here: their extracted memory lives under the project
+  // scope (`project:<id>`) and is accessed through the Projects
+  // section, not per-session.
+  //
+  // The chats query tries `memoryClient.chats.list()` first (which
+  // carries the app's auth + error interceptors when available) and
+  // falls back to a direct fetch against the standard backend route
+  // (`backend/omweb/routers/chats.py` -> `GET /api/chats`) so this
+  // page keeps working even if the client has no chats sub-API yet.
+  const chatsQuery = useQuery({
+    queryKey: ['chats', 'list', 'standalone-for-memory'],
+    queryFn: async ({ signal }) => {
+      const mc = memoryClient as unknown as {
+        chats?: {
+          list?: (
+            args?: unknown,
+            opts?: unknown,
+          ) => Promise<{
+            chats?: Array<Record<string, unknown>>;
+          }>;
+        };
+      };
+      if (mc.chats?.list) {
+        return await mc.chats.list(
+          { include_archived: false },
+          { signal },
+        );
+      }
+      const res = await fetch(
+        '/api/chats?include_archived=false',
+        { signal },
+      );
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      return (await res.json()) as {
+        chats?: Array<Record<string, unknown>>;
+      };
+    },
+    staleTime: 30_000,
+  });
 
   // ---- Pagination -----------------------------------------------
   const [offset, setOffset] = useState(0);
@@ -270,6 +322,43 @@ export default function MemoryBrowsePage() {
     [projectsQuery.data?.projects],
   );
 
+  // ---- Derived: standalone-session scopes -----------------------
+  // A chat is "standalone" when `project_id` is null/undefined OR
+  // equals the legacy `"default_project"` sentinel (which the
+  // backend uses as the auto-assigned bucket for chats that have
+  // no real project). Only those chats appear under Sessions.
+  //
+  // `title` is carried alongside the scope ref for DISPLAY ONLY.
+  // The scope ref itself stays `{scope_type, scope_id}` so the
+  // rest of the page (pickScope, activeScope comparison, URL sync)
+  // continues to work unchanged.
+  const sessionScopes: Array<MemoryScopeRef & { title: string }> =
+    useMemo(() => {
+      const raw = chatsQuery.data as
+        | { chats?: Array<Record<string, unknown>> }
+        | undefined;
+      const list = raw?.chats ?? [];
+      const out: Array<MemoryScopeRef & { title: string }> = [];
+      for (const c of list) {
+        const pid = c?.project_id;
+        // Skip project chats: their memory is scoped to the
+        // project, not to the individual session.
+        if (pid && pid !== 'default_project') continue;
+        const id =
+          typeof c?.id === 'string' ? c.id.trim() : '';
+        if (!id) continue;
+        const rawTitle = typeof c?.title === 'string' ? c.title.trim() : '';
+        const title = rawTitle || id;
+        out.push({
+          scope_type:
+            CHAT_SCOPE_TYPE as unknown as MemoryScopeRef['scope_type'],
+          scope_id: id,
+          title,
+        });
+      }
+      return out;
+    }, [chatsQuery.data]);
+
   // ---- Render ---------------------------------------------------
   return (
     <div className="space-y-6">
@@ -391,6 +480,42 @@ export default function MemoryBrowsePage() {
                     onClick={() => pickScope(ref)}
                     icon={FolderOpen}
                     label={ref.scope_id}
+                  />
+                ))}
+              </div>
+            )}
+          </SidebarCard>
+
+          {/* Sessions (standalone chats only) */}
+          <SidebarCard
+            icon={MessageSquare}
+            title={t('browse.scopeSidebar.sessions')}
+          >
+            {chatsQuery.isLoading ? (
+              <div className="space-y-1" aria-busy="true">
+                {[0, 1].map((i) => (
+                  <div
+                    key={i}
+                    className="h-7 animate-pulse rounded-md bg-muted"
+                  />
+                ))}
+              </div>
+            ) : sessionScopes.length === 0 ? (
+              <p className="text-[11px] text-muted-foreground">
+                {t('browse.sessions.empty')}
+              </p>
+            ) : (
+              <div className="space-y-0.5">
+                {sessionScopes.map((ref) => (
+                  <ScopeButton
+                    key={ref.scope_id}
+                    active={
+                      activeScope?.scope_type === ref.scope_type &&
+                      activeScope.scope_id === ref.scope_id
+                    }
+                    onClick={() => pickScope(ref)}
+                    icon={MessageSquare}
+                    label={ref.title}
                   />
                 ))}
               </div>

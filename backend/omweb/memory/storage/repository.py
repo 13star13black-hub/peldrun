@@ -1599,6 +1599,91 @@ class SqliteMemoryRepository:
                 cause=exc,
             ) from exc
 
+    # ------------------------------------------------------------------
+    # purge_scope -- HARD delete every entry in one (scope_type, scope_id)
+    # ------------------------------------------------------------------
+
+    async def purge_scope(
+        self,
+        scope_type: MemoryScope,
+        scope_id: str,
+    ) -> int:
+        """Hard-delete every memory entry owned by a scope.
+
+        Used by the deletion coordinator when a chat or project is
+        deleted, so that the associated memories disappear with it.
+        Returns the number of rows removed.
+
+        This is the SCOPE-GENERIC counterpart to ``bulk_purge``
+        (which is project-only). Both exist for different callers:
+          * ``bulk_purge(project_id)`` -- the project management UI.
+          * ``purge_scope(scope_type, scope_id)`` -- the deletion
+            coordinator (chat / project / user).
+
+        FTS cleanup
+        -----------
+        The ``memories`` table has a delete trigger that removes the
+        corresponding row from ``memories_fts`` and
+        ``memories_fts_v2``. No manual index cleanup is required
+        here. If the trigger is missing (schema drift), the FTS
+        rebuild on next open will recover.
+
+        Safety
+        ------
+        This method HARD-DELETES. There is no soft-delete fallback.
+        The caller (DeletionCoordinator) is responsible for having
+        written a Tombstone before invoking this method, so a
+        crash mid-purge can be recovered by re-running the whole
+        deletion flow. Calling this without a Tombstone is a bug.
+
+        Raises
+        ------
+        MemoryUnavailableError
+            When the backend cannot execute the delete.
+        """
+        return await asyncio.to_thread(
+            self._purge_scope_sync, scope_type, scope_id
+        )
+
+    def _purge_scope_sync(
+        self,
+        scope_type: MemoryScope,
+        scope_id: str,
+    ) -> int:
+        if not isinstance(scope_type, MemoryScope):
+            raise MemoryValidationError(
+                f"purge_scope: scope_type must be a MemoryScope, "
+                f"got {type(scope_type).__name__}",
+                field_name="scope_type",
+            )
+        sid = (scope_id or "").strip()
+        if not sid:
+            raise MemoryValidationError(
+                "purge_scope: scope_id must not be empty",
+                field_name="scope_id",
+            )
+
+        conn = self._get_conn()
+        try:
+            with conn:
+                cursor = conn.execute(
+                    """
+                    DELETE FROM memories
+                    WHERE scope_type = ? AND scope_id = ?
+                    """,
+                    (scope_type.value, sid),
+                )
+                return cursor.rowcount
+        except sqlite3.Error as exc:
+            raise MemoryUnavailableError(
+                f"Database error during purge_scope: {exc}",
+                context={
+                    "scope_type": scope_type.value,
+                    "scope_id": sid,
+                },
+                cause=exc,
+            ) from exc
+
 
 # ---------------------------------------------------------------------------
 # Public API

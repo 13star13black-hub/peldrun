@@ -159,6 +159,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from omweb.memory.storage.normalizer import QueryIntent, classify_query
 from peldrun.memory.domain import MemoryEntry, MemoryProvider
+from peldrun.memory.domain.enums import MemoryScope
 from peldrun.memory.retrieval.vector_search import SqliteVecProvider
 
 
@@ -506,6 +507,220 @@ class HybridMemoryProvider:
         ``provider.close()``.
         """
         return
+
+    # ------------------------------------------------------------------
+    # Deletion / purge
+    # ------------------------------------------------------------------
+
+    async def purge_scope(
+        self,
+        scope_type: MemoryScope,
+        scope_id: str,
+    ) -> int:
+        """Hard-delete every entry owned by a scope across ALL backends.
+
+        Called by ``MemoryService.purge_scope`` (which is invoked
+        from the chat / project deletion flow). The three backends
+        are treated differently based on whether their data is
+        authoritative or derivable:
+
+          * **FTS (primary, fail-closed)** -- the ``memories``
+            table is the SOURCE OF TRUTH. If its purge fails, the
+            memories still exist, so the caller MUST abort the
+            chat / project deletion. This method propagates any
+            exception from the FTS purge unchanged.
+
+          * **Vector (secondary, best-effort)** -- the
+            ``memory_embeddings`` and ``memory_vectors`` rows are
+            DERIVABLE from ``memories``. If their purge fails,
+            search quality degrades (stale embeddings), but
+            CORRECTNESS is preserved: the hydration layer filters
+            hits by existence in ``memories``, so orphaned
+            embeddings never surface as results. The failure is
+            logged and swallowed so the primary deletion proceeds.
+
+          * **Graph (secondary, best-effort)** -- same rationale
+            as vector: graph nodes / edges are derivable from
+            ``memories``. A stale graph entry only degrades recall
+            quality until the next reindex. Failures are logged
+            and swallowed.
+
+        This asymmetry mirrors the deletion policy documented in
+        the engineering plan: the deletion must NEVER leave
+        primary data behind, but secondary indexes may be
+        tolerated as momentarily stale.
+
+        Parameters
+        ----------
+        scope_type
+            ``MemoryScope.CHAT``, ``PROJECT``, or ``USER``.
+        scope_id
+            The concrete scope id.
+
+        Returns
+        -------
+        int
+            The number of PRIMARY (``memories``) rows removed.
+            Zero is a valid success result ("the scope was already
+            empty"). Secondary-index counts are logged but not
+            returned -- the caller needs the primary count to
+            report in its own audit log.
+
+        Raises
+        ------
+        ValueError
+            When ``scope_type`` is not a ``MemoryScope`` member.
+            This is a caller bug -- the type annotation should
+            have caught it, but a defensive check fails fast and
+            with a clear message.
+        MemoryUnavailableError
+            When the FTS purge fails. The caller MUST treat this
+            as "the chat / project was NOT fully deleted" and
+            abort the outer deletion flow.
+        """
+        if not isinstance(scope_type, MemoryScope):
+            raise ValueError(
+                f"HybridMemoryProvider.purge_scope: scope_type must "
+                f"be a MemoryScope, got {type(scope_type).__name__}"
+            )
+
+        # ---- Primary backend: FTS purge (fail-closed) ------
+        #
+        # No try/except here -- an exception from the primary
+        # purge propagates to the caller, which treats it as
+        # "chat deletion aborted". This is deliberate: silently
+        # swallowing primary-storage failures would leave
+        # orphaned memories readable by a future chat that
+        # reuses the id (rare but possible), which is worse
+        # than making the user retry.
+        fts_removed = await self._fts_provider.purge_scope(
+            scope_type, scope_id
+        )
+
+        # ---- Secondary backends: best-effort ---------------
+        #
+        # Each helper logs and swallows its own failures. Order
+        # is vector then graph (arbitrary -- they are
+        # independent, and neither can roll back the primary).
+        await self._purge_vector_if_available(scope_type, scope_id)
+        await self._purge_graph_if_available(scope_type, scope_id)
+
+        return fts_removed
+
+    async def _purge_vector_if_available(
+        self,
+        scope_type: MemoryScope,
+        scope_id: str,
+    ) -> None:
+        """Best-effort vector purge (secondary index).
+
+        Delegates to ``self._vec_provider.purge_scope`` IF the
+        vector provider exposes such a method. If it does not
+        (some deployment configurations run an older
+        ``SqliteVecProvider`` build), the method logs a
+        ``DEBUG`` hint and returns -- the FK cascade from
+        ``memories`` to ``memory_embeddings`` handles the
+        cleanup in that case (the schema enables
+        ``PRAGMA foreign_keys = ON``).
+
+        Any exception is logged at ``WARNING`` and swallowed:
+        a stale vector index does not compromise correctness
+        (hydration filters by existence in ``memories``), only
+        freshness. The next reindex (auto-triggered on hybrid
+        build when the vec0 table is empty) will recover.
+
+        Why check ``hasattr`` instead of ``try/except AttributeError``
+        -----------------------------------------------------------------
+        A ``try/except AttributeError`` around the call would
+        ALSO catch an AttributeError raised from INSIDE a
+        legitimate ``purge_scope`` implementation (e.g. a
+        typo bug in the vector provider). The ``hasattr``
+        check separates "the method does not exist" from
+        "the method exists but failed", which is exactly
+        the distinction we need to log clearly.
+        """
+        purge = getattr(self._vec_provider, "purge_scope", None)
+        if not callable(purge):
+            logger.debug(
+                "Hybrid.purge_scope: vector provider %s does not "
+                "expose purge_scope; relying on FK cascade from "
+                "memories -> memory_embeddings -> memory_vectors.",
+                type(self._vec_provider).__name__,
+            )
+            return
+        try:
+            vec_removed = await purge(scope_type, scope_id)
+            logger.info(
+                "Hybrid.purge_scope: vector backend removed %s "
+                "embedding(s) for %s:%s.",
+                vec_removed if vec_removed is not None else "<unknown>",
+                scope_type.value,
+                scope_id,
+            )
+        except Exception as exc:
+            # Log at WARNING because the operator should know the
+            # index is now stale, but the primary deletion still
+            # succeeded. Include the exception type so a recurring
+            # pattern (e.g. sqlite-vec missing) is greppable.
+            logger.warning(
+                "Hybrid.purge_scope: vector purge FAILED "
+                "(primary memories are deleted; vector index is "
+                "now stale until reindex, but correctness is "
+                "preserved): %s: %s",
+                type(exc).__name__,
+                exc,
+            )
+
+    async def _purge_graph_if_available(
+        self,
+        scope_type: MemoryScope,
+        scope_id: str,
+    ) -> None:
+        """Best-effort graph purge (secondary index).
+
+        Same rationale and structure as
+        ``_purge_vector_if_available``. The graph is derivable
+        from ``memories`` (via entity extraction), so a stale
+        graph node or edge only degrades recall quality until
+        the next graph backfill. Any exception is logged at
+        ``WARNING`` and swallowed.
+
+        ``self._graph_search`` may be ``None`` in deployments
+        that do not enable graph search -- in that case the
+        method returns immediately with no side effects, so the
+        overhead is zero for the common FTS + vector case.
+        """
+        if self._graph_search is None:
+            return
+        purge = getattr(self._graph_search, "purge_scope", None)
+        if not callable(purge):
+            logger.debug(
+                "Hybrid.purge_scope: graph source %s does not "
+                "expose purge_scope; graph nodes for scope "
+                "%s:%s will remain until reindex.",
+                type(self._graph_search).__name__,
+                scope_type.value,
+                scope_id,
+            )
+            return
+        try:
+            graph_removed = await purge(scope_type, scope_id)
+            logger.info(
+                "Hybrid.purge_scope: graph backend removed %s "
+                "node(s)/edge(s) for %s:%s.",
+                graph_removed if graph_removed is not None else "<unknown>",
+                scope_type.value,
+                scope_id,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Hybrid.purge_scope: graph purge FAILED "
+                "(primary memories are deleted; graph index is "
+                "now stale until reindex, but correctness is "
+                "preserved): %s: %s",
+                type(exc).__name__,
+                exc,
+            )
 
     # ------------------------------------------------------------------
     # Search -- hybrid

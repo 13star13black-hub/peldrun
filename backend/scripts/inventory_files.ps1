@@ -19,7 +19,7 @@
 #   .\scripts\inventory_files.ps1 -Root "omweb\automation" -SaveTo "inventory.txt"
 
 param(
-    [string]$Root = "..\omweb\automation",
+    [string]$Root = "..\peldrun\memory",
     [string]$SaveTo = "",
     [switch]$PythonOnly
 )

@@ -2,7 +2,7 @@
   "id": "memory_save",
   "name": "Memory Save",
   "display_name": "Memory Save",
-  "description": "Persist a durable fact, preference, or decision to long-term memory for future retrieval. The runtime automatically selects the target scope from the active context: when a project is active, the entry is saved to the project's memory (shared across all chats in that project); otherwise it is saved to the user's memory (persistent across projects). Call this tool when: (a) the user explicitly asks to remember something, (b) you learn a stable fact about the user (name, role, preferences, constraints, goals), (c) you and the user reach a durable project decision (architecture choice, convention, deadline, API contract), or (d) the user confirms a preference that should persist beyond this conversation. Do NOT save: transient chatter, greetings, one-off observations, or information already present in the current conversation without a durable value.",
+  "description": "Persist a durable fact, preference, or decision to long-term memory for future retrieval. The runtime resolves the DEFAULT target scope from the active context: when a project is active, the entry is saved to project:<project_id> (shared across all chats in that project); when only a chat is active, the entry is saved to chat:<chat_id> (isolated to that one conversation). For information that should persist ACROSS chats and projects (user name, role, global preferences, cross-project constraints), you MUST pass scope_type='user' and scope_id='default' explicitly -- otherwise the entry will remain inside the current chat and be invisible to other conversations. Call this tool when: (a) the user explicitly asks to remember something, (b) you learn a stable fact about the user (name, role, preferences, constraints, goals), (c) you and the user reach a durable project decision (architecture choice, convention, deadline, API contract), or (d) the user confirms a preference that should persist beyond this conversation. Do NOT save: transient chatter, greetings, one-off observations, or information already present in the current conversation without a durable value.",
   "category": "memory",
   "subcategory": "write",
   "tags": ["memory", "save", "persist", "remember", "knowledge", "long-term", "fact", "preference", "decision"],
@@ -76,7 +76,9 @@
         "content": "User prefers dark mode",
         "memory_type": "preference",
         "importance": 70,
-        "tags": ["ui", "preferences"]
+        "tags": ["ui", "preferences"],
+        "scope_type": "user",
+        "scope_id": "default"
       },
       "output_preview": "{\"status\": \"created\", \"memory_id\": \"mem_01H...\", \"scope\": \"user:default\", \"memory_type\": \"preference\"}"
     },
@@ -97,7 +99,7 @@
       "output_preview": "{\"status\": \"skipped\", \"existing_id\": \"mem_01H...\", \"reason\": \"duplicate_of_active:mem_01H...:content_hash=...\"}"
     }
   ],
-  "usage_notes": "The runtime automatically resolves the target scope from the active chat/project context: when a project is active, the entry goes to project:<id> (visible to every chat in that project); otherwise it goes to user:default (visible across all projects for this user). Use scope_type and scope_id ONLY when performing an explicit user-initiated save that must override the contextual scope (e.g. the UI 'Save to user memory' action that forces user scope from inside a project). Duplicate content in the same scope is silently skipped; contradicting facts are superseded with the previous entry archived. Content is trimmed and capped at 10,000 characters. Tags are lowercased, deduplicated, and capped at 32 items.",
+  "usage_notes": "The runtime resolves the default target scope from context, matching the extraction pipeline's rules: project active -> project:<id> (shared across all chats in that project); no project, chat only -> chat:<id> (isolated to that one conversation). User-wide facts (name, role, global preferences, cross-project constraints) MUST be saved with scope_type='user' and scope_id='default' to survive chat deletion and remain visible from every conversation -- the default contextual scope will NOT persist user facts beyond the current chat. Duplicate content in the same scope is silently skipped; contradicting facts are superseded with the previous entry archived. Content is trimmed and capped at 10,000 characters. Tags are lowercased, deduplicated, and capped at 32 items.",
 
   "deprecated": false,
   "deprecation_message": null,

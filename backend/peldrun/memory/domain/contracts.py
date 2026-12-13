@@ -149,6 +149,7 @@ from typing import Any, List, Optional, Protocol, runtime_checkable
 
 from peldrun.memory.domain.context import MemoryContext
 from peldrun.memory.domain.entry import MemoryEntry
+from peldrun.memory.domain.enums import MemoryScope
 from peldrun.memory.domain.errors import MemoryUnavailableError
 from peldrun.memory.domain.scope import MemoryScopeRef
 
@@ -346,6 +347,47 @@ class MemoryPort(Protocol):
         """
         ...
 
+    async def purge_scope(
+        self,
+        scope_type: MemoryScope,
+        scope_id: str,
+    ) -> int:
+        """Hard-delete every entry owned by a ``(scope_type, scope_id)``.
+
+        Called by the deletion coordinator (chat / project / user
+        deletion flow) after a Tombstone has been written and
+        before the deletion is marked complete. Implementations
+        MUST:
+
+          * delete ONLY rows whose ``(scope_type, scope_id)``
+            matches the arguments (no cross-scope wipe),
+          * return the number of rows actually removed
+            (0 is a valid result -- "the scope was already empty"),
+          * clean up the FTS index via the same mechanism the
+            provider uses for hard-deletes (SQLite trigger, or
+            an explicit DELETE FROM memories_fts for providers
+            without triggers).
+
+        Unlike ``delete`` (soft, per-entry), this is HARD and
+        BULK. The provider MUST NOT fall back to archiving --
+        the caller has explicitly requested permanent removal.
+
+        Unlike the pre-existing ``bulk_purge(project_id)`` helper
+        on SQLite (which is fixed to ``scope_type='project'``),
+        this method accepts any scope, so the same deletion path
+        serves chat, project, and user scopes without special-
+        casing.
+
+        Raises
+        ------
+        MemoryUnavailableError
+            When the backend cannot execute the delete. The
+            caller MUST treat a raise as "purge did not
+            complete" and re-attempt later (the Tombstone is
+            still pending).
+        """
+        ...
+
 
 # ---------------------------------------------------------------------------
 # Protocol 2: MemoryProvider -- the low-level backend interface
@@ -455,6 +497,14 @@ class MemoryProvider(Protocol):
 
     async def mark_used(self, memory_ids: List[str]) -> None:
         """See ``MemoryPort.mark_used`` -- identical contract."""
+        ...
+
+    async def purge_scope(
+        self,
+        scope_type: MemoryScope,
+        scope_id: str,
+    ) -> int:
+        """See ``MemoryPort.purge_scope`` -- identical contract."""
         ...
 
 
@@ -745,6 +795,31 @@ class NullMemoryPort:
         """Silent no-op (nothing to mark)."""
         return None
 
+    async def purge_scope(
+        self,
+        scope_type: MemoryScope,
+        scope_id: str,
+    ) -> int:
+        """Reject: a Null port cannot guarantee deletion.
+
+        Returning ``0`` here would be MISLEADING: ``0`` means
+        "there was nothing to delete", but the actual state is
+        "this port cannot verify OR perform deletion at all".
+        Raising is the only honest answer -- the caller (the
+        deletion coordinator) must NOT mark a deletion complete
+        when the backend could not confirm it. This matches the
+        read/write asymmetry documented on the class: reads
+        return safe empties, writes fail loudly.
+        """
+        raise MemoryUnavailableError(
+            "Cannot guarantee memory deletion: NullMemoryPort "
+            "is active (memory is disabled).",
+            context={
+                "scope_type": scope_type.value,
+                "scope_id": scope_id,
+            },
+        )
+
 
 # ---------------------------------------------------------------------------
 # NullMemoryProvider -- provider-level fail-safe
@@ -823,6 +898,28 @@ class NullMemoryProvider:
     async def mark_used(self, memory_ids: List[str]) -> None:
         """Silent no-op."""
         return None
+
+    async def purge_scope(
+        self,
+        scope_type: MemoryScope,
+        scope_id: str,
+    ) -> int:
+        """Reject: no real provider is configured.
+
+        Same rationale as ``NullMemoryPort.purge_scope``: the
+        null provider cannot confirm or perform deletion, so
+        returning ``0`` would be a lie. The deletion coordinator
+        must see the failure and keep the Tombstone pending.
+        """
+        raise MemoryUnavailableError(
+            "Cannot guarantee memory deletion: "
+            "NullMemoryProvider is active (no real provider "
+            "is configured).",
+            context={
+                "scope_type": scope_type.value,
+                "scope_id": scope_id,
+            },
+        )
 
 
 # ---------------------------------------------------------------------------
