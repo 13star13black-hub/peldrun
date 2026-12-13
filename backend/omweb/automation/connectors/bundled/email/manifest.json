@@ -3,6 +3,8 @@
   "name": "Email (IMAP/SMTP)",
   "version": "1.0.0",
   "api_contract": "peldrun.connector.v1",
+  "icon_name":"elmail",
+  "brand_color":"#EA4335",
   "runtime": {
     "type": "python",
     "entry_point": "connector:Connector"

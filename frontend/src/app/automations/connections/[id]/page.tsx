@@ -67,11 +67,16 @@ export default function ConnectionDetailPage() {
   });
   const { data: pkg } = useConnectorPackage(conn?.package_id);
 
-  // Resolve icon from package_key (e.g. "telegram")
-  const iconName = pkg?.package_key
-    ? pkg.package_key.split(".").pop() || "package"
-    : undefined;
-  const Icon = getNodeIcon(undefined, iconName);
+  // Display metadata resolved server-side: prefer the
+  // `icon_name` / `brand_color` extracted from the package
+  // manifest; fall back to the package_key suffix for legacy
+  // rows that predate those manifest fields.
+  const iconName =
+    pkg?.icon_name?.trim() ||
+    (pkg?.package_key ? pkg.package_key.split(".").pop() : undefined) ||
+    "package";
+  const brandColor = pkg?.brand_color ?? undefined;
+  const Icon = getNodeIcon(undefined, iconName, brandColor);
 
   const test = useTestConnection();
   const start = useStartConnection();

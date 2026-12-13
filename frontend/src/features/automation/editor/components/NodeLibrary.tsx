@@ -158,10 +158,10 @@ export function NodeLibrary() {
                         draggable
                         onDragStart={(e) => handleDragStart(e, node.type_id)}
                         title={node.description}
-                        className="group flex items-start gap-2 px-2 py-1.5 rounded-md border border-transparent hover:border-border hover:bg-muted/40 cursor-grab active:cursor-grabbing transition-colors"
+                        className="group flex items-center gap-2 px-2 py-1.5 rounded-md border border-transparent hover:border-border hover:bg-muted/40 cursor-grab active:cursor-grabbing transition-colors"
                       >
                         <NodeIcon
-                          size={13}
+                          size={14}
                           className="text-muted-foreground shrink-0 mt-0.5"
                         />
                         <div className="flex-1 min-w-0">

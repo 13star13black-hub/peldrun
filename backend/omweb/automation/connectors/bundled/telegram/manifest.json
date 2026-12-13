@@ -2,6 +2,8 @@
   "id": "telegram",
   "name": "Telegram Bot",
   "version": "1.0.0",
+  "icon_name":"telegram",
+  "brand_color":"#229ED9",
   "api_contract": "peldrun.connector.v1",
   "runtime": {
     "type": "python",

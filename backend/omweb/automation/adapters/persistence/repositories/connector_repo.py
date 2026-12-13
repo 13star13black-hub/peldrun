@@ -79,6 +79,16 @@ class ConnectorPackage:
     source: str
     source_hash: str
     status: str
+    # Display metadata extracted from ``manifest_json`` at read
+    # time. The raw ``manifest.json`` already carries these two
+    # fields, and ``add_package`` stores it verbatim, so no
+    # separate columns or install-time injection are needed.
+    #
+    # Both are ``None`` when the package declares neither. The UI
+    # falls back to a generic icon and the default foreground
+    # color in that case.
+    icon_name: str | None = None
+    brand_color: str | None = None
     # Operator grants for this package. Empty dict == nothing
     # granted (matches supervisor fail-closed default). Shape:
     # {"network": bool, "filesystem": bool}.
@@ -258,6 +268,84 @@ class SqlConnectorRepository:
                 f"package {package_id} not found."
             )
         row.status = status
+        row.updated_at = now_iso
+        await self._session.flush()
+        return self._to_package_dto(row)
+
+    async def update_package_manifest(
+        self,
+        *,
+        package_id: str,
+        name: str,
+        manifest: dict[str, Any],
+        source_hash: str,
+        now_iso: str,
+    ) -> ConnectorPackage:
+        """Update an existing package row's manifest in place.
+
+        Used by ``bootstrap_bundled_packages`` to reconcile a
+        bundled package whose on-disk manifest changed since the
+        row was first inserted (an upgrade that edits the manifest
+        without bumping the version). By updating in place --
+        instead of deleting and reinserting -- the ``package_id``
+        stays stable, so every ``connections.package_id`` row
+        pointing at this package remains valid.
+
+        Fields that are NOT touched:
+
+          * ``package_key``  -- identifies the row; changing it
+                                would break the composite identity.
+          * ``version``      -- same reason.
+          * ``source``       -- a bundled package stays bundled;
+                                a ZIP-installed package stays
+                                installed.
+          * ``status``       -- an operator-disabled package stays
+                                disabled; a manifest edit is not an
+                                implicit re-enable.
+          * ``approved_permissions_json`` -- the operator's trust
+                                decision survives a manifest
+                                upgrade. If the new manifest
+                                requires a permission that was not
+                                previously granted, the supervisor
+                                refuses to launch at start time --
+                                the operator must grant it
+                                explicitly.
+          * ``created_at``   -- historical record of the first
+                                insert.
+
+        Raises ``ValidationError`` when no row matches
+        ``package_id`` or when ``manifest`` is not a dict.
+
+        Uses ``populate_existing=True`` per ADR-001 / HANDOFF §7.2
+        so the returned DTO reflects the just-written value even
+        under ``expire_on_commit=False`` sessions.
+        """
+        if not source_hash or len(source_hash) < 16:
+            raise ValidationError(
+                "source_hash must be at least 16 characters."
+            )
+        if not isinstance(manifest, dict):
+            raise ValidationError(
+                "manifest must be a dict.",
+                extra={"type": type(manifest).__name__},
+            )
+
+        stmt = (
+            select(ConnectorPackageModel)
+            .where(ConnectorPackageModel.id == package_id)
+            .execution_options(populate_existing=True)
+        )
+        row = (await self._session.execute(stmt)).scalar_one_or_none()
+        if row is None:
+            raise ValidationError(
+                f"package {package_id} not found."
+            )
+
+        row.name = name.strip()
+        row.manifest_json = json.dumps(
+            manifest, ensure_ascii=False, sort_keys=True
+        )
+        row.source_hash = source_hash
         row.updated_at = now_iso
         await self._session.flush()
         return self._to_package_dto(row)
@@ -817,6 +905,18 @@ class SqlConnectorRepository:
         grants = SqlConnectorRepository._parse_permissions(
             row.approved_permissions_json
         ) or {}
+        icon_raw = manifest.get("icon_name")
+        brand_raw = manifest.get("brand_color")
+        icon_name = (
+            icon_raw.strip()
+            if isinstance(icon_raw, str) and icon_raw.strip()
+            else None
+        )
+        brand_color = (
+            brand_raw.strip()
+            if isinstance(brand_raw, str) and brand_raw.strip()
+            else None
+        )
         return ConnectorPackage(
             package_id=row.id,
             package_key=row.package_key,
@@ -826,6 +926,8 @@ class SqlConnectorRepository:
             source=row.source,
             source_hash=row.source_hash,
             status=row.status,
+            icon_name=icon_name,
+            brand_color=brand_color,
             approved_permissions=grants,
         )
 

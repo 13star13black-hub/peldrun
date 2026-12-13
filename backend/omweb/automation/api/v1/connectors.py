@@ -75,6 +75,12 @@ class PackageResponse(BaseModel):
     source: str
     source_hash: str
     status: str
+    # Display metadata extracted from the stored manifest dict
+    # (see ``_to_package_dto`` in the repository). Both are None
+    # when the package declares neither; the UI then renders a
+    # generic package icon with the default foreground color.
+    icon_name: str | None = None
+    brand_color: str | None = None
     manifest: dict[str, Any] = Field(default_factory=dict)
     approved_permissions: dict[str, bool] = Field(default_factory=dict)
 
@@ -116,6 +122,8 @@ def _to_response(p: ConnectorPackage) -> PackageResponse:
         source=p.source,
         source_hash=p.source_hash,
         status=p.status,
+        icon_name=p.icon_name,
+        brand_color=p.brand_color,
         manifest=dict(p.manifest or {}),
         approved_permissions=dict(p.approved_permissions or {}),
     )

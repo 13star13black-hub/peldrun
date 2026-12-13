@@ -684,11 +684,15 @@ async def bootstrap_bundled_packages(
         insert a new row with ``source="bundled"``, ``status="active"``,
         and the SHA-256 of the raw manifest bytes as ``source_hash``.
       * If it exists but the on-disk ``source_hash`` differs from
-        the stored one, log a WARNING. We do NOT auto-update:
-        ``source_hash`` is the tamper-detection contract (see
-        ``registry.py`` §7.4). If the operator edited the manifest
-        deliberately, the correct action is to re-install — this
-        function is only for first-time bootstrap.
+        the stored one, update the row IN PLACE (do NOT delete and
+        reinsert). Preserving ``package_id`` keeps every
+        ``connections.package_id`` row pointing at this package
+        valid across a bundled-manifest edit. ``status`` and
+        ``approved_permissions_json`` are also preserved -- a
+        manifest edit is neither an implicit re-enable nor a fresh
+        permission decision; the supervisor re-checks grants
+        against the new manifest's requirements at launch time
+        and refuses to start if a new requirement is not met.
       * If it exists with a matching hash — no-op (idempotent).
 
     The manifest dict is read fresh from disk (not from the parsed
@@ -835,24 +839,45 @@ async def bootstrap_bundled_packages(
                     skipped += 1
                 continue
 
-            # Existing row — check the hash.
+            # Existing row — reconcile the manifest if the on-disk
+            # copy changed since install.
+            #
+            # We UPDATE in place (never delete + reinsert) so the
+            # package_id stays stable across bundled-manifest
+            # edits. Every connections.package_id pointing at this
+            # package therefore remains valid after an upgrade.
             if existing.source_hash != entry.source_hash:
-                logger.warning(
-                    "bootstrap_bundled_packages.hash_mismatch",
-                    extra={
-                        "package_key": manifest.package_key,
-                        "version": manifest.version,
-                        "db_hash": existing.source_hash,
-                        "disk_hash": entry.source_hash,
-                        "hint": (
-                            "Bundled manifest changed since install. "
-                            "This is a tamper signal — the supervisor "
-                            "will refuse to launch this package until "
-                            "the DB hash is reconciled."
-                        ),
-                    },
-                )
-                updated += 1
+                try:
+                    await repo.update_package_manifest(
+                        package_id=existing.package_id,
+                        name=str(display_name),
+                        manifest=raw_manifest,
+                        source_hash=entry.source_hash,
+                        now_iso=now_iso,
+                    )
+                    await sess.commit()
+                    updated += 1
+                    logger.info(
+                        "bootstrap_bundled_packages.updated",
+                        extra={
+                            "package_key": manifest.package_key,
+                            "version": manifest.version,
+                            "package_id": existing.package_id,
+                            "old_hash": existing.source_hash,
+                            "new_hash": entry.source_hash,
+                        },
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "bootstrap_bundled_packages.update_failed",
+                        extra={
+                            "package_key": manifest.package_key,
+                            "version": manifest.version,
+                            "error": str(exc),
+                        },
+                    )
+                    await sess.rollback()
+                    skipped += 1
             else:
                 skipped += 1
 

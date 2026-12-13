@@ -214,9 +214,18 @@ export default function ConnectorsPage() {
       {!isLoading && !error && packages.length > 0 && (
         <div className="space-y-2">
           {packages.map((p) => {
-            // Derive icon name from package_key (e.g. "telegram" from "telegram" or "omweb.telegram")
-            const iconName = p.package_key.split(".").pop() || "package";
-            const Icon = getNodeIcon(undefined, iconName);
+            // Display metadata resolved server-side: the backend
+            // extracts `icon_name` and `brand_color` from the
+            // stored manifest and ships them on the DTO. Fall
+            // back to the package_key suffix for legacy rows
+            // that predate the manifest fields.
+            const iconName =
+              p.icon_name?.trim() ||
+              p.package_key.split(".").pop() ||
+              "package";
+            const brandColor = p.brand_color ?? undefined;
+            const Icon = getNodeIcon(undefined, iconName, brandColor);
+
 
             return (
               <Link
@@ -226,7 +235,8 @@ export default function ConnectorsPage() {
               >
                 <div className="flex items-center gap-3">
                   <div className="shrink-0 flex items-center justify-center">
-                    <Icon size={40} className="text-foreground" />
+                    <Icon size={25} className="text-foreground" />
+
                   </div>
                   <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 mb-1 flex-wrap">

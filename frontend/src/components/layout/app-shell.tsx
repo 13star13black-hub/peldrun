@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import "@/lib/vault";
 
+
 import { GlobalTooltip } from "@/components/ui/global-tooltip";
 
 import { Header } from "@/components/layout/header";
@@ -81,7 +82,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                           hidden [[data-theme='dark']_&]:block"
               />
 
+
+
           </Link>
+
 
           <button
             type="button"

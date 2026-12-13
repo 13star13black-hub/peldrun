@@ -2485,6 +2485,10 @@ export interface components {
                     source_hash: string;
                     /** Status */
                     status: string;
+                    /** Icon Name */
+                    icon_name?: string | null;
+                    /** Brand Color */
+                    brand_color?: string | null;
                     /** Manifest */
                     manifest?: {
                         [key: string]: unknown;

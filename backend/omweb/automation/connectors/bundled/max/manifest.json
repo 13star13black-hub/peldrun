@@ -3,6 +3,8 @@
   "name": "MAX (max.ru)",
   "version": "1.0.0",
   "api_contract": "peldrun.connector.v1",
+  "icon_name":"max",
+  "brand_color":"#5B4BF0",
   "runtime": {
     "type": "python",
     "entry_point": "omweb.automation.connectors.bundled.max.connector:MaxConnector"

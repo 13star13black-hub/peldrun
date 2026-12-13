@@ -117,6 +117,8 @@ class Manifest:
     modes: tuple[str, ...]
     network_permission: bool
     filesystem_permission: bool
+    icon_name: str | None = None
+    brand_color: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
 
 
@@ -236,6 +238,9 @@ def parse_manifest(raw: Any) -> Manifest:
         field="permissions.filesystem",
     )
 
+    icon_name = _optional_str(raw, "icon_name")
+    brand_color = _optional_str(raw, "brand_color")
+
     return Manifest(
         package_key=package_key,
         version=version,
@@ -249,6 +254,8 @@ def parse_manifest(raw: Any) -> Manifest:
         modes=tuple(modes),
         network_permission=network,
         filesystem_permission=filesystem,
+        icon_name=icon_name,
+        brand_color=brand_color,
         raw=dict(raw),
     )
 
@@ -291,6 +298,8 @@ _KNOWN_TOP_LEVEL = frozenset(
         "name",
         "version",
         "api_contract",
+        "icon_name",
+        "brand_color",
         "runtime",
         "auth",
         "capabilities",
@@ -334,6 +343,31 @@ def _require_str(
             ),
         )
     return value
+
+
+def _optional_str(
+    container: dict[str, Any], key: str
+) -> str | None:
+    """Read an optional string field; None when absent or empty.
+
+    Raises ``ManifestValidationError`` when the value is present
+    but is not a string. Strips whitespace and treats empty as
+    absent, so ``"icon_name": ""`` is equivalent to omitting the
+    key entirely.
+    """
+    value = container.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ManifestValidationError(
+            field=key,
+            reason=(
+                f"must be a string, got "
+                f"{type(value).__name__}"
+            ),
+        )
+    stripped = value.strip()
+    return stripped or None
 
 
 def _require_dict(

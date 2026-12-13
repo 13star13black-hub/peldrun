@@ -9,8 +9,8 @@ import React, {
   useRef,
   useState,
 } from "react";
+
 import NeuralLoaderV3 from "@/components/NeuralLoaderV3";
-import BrainNetwork from "@/components/BrainNetwork";
 
 import {
   Bot,
@@ -928,7 +928,7 @@ export function ChatLanding({
       <div className="flex items-center justify-center chatlanding-neuralloader">
 
         <NeuralLoaderV3 size={100} color="blue" speed={30} />
-        <BrainNetwork width="min(90vw,100px)" />
+
 
       </div>
 

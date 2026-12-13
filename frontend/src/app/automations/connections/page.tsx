@@ -495,10 +495,17 @@ export default function ConnectionsPage() {
                 .is_running === true;
             const isActive = c.status === "active";
 
-            // Find the package key to resolve the icon
+             // Resolve display metadata from the package bound to this
+            // connection. Prefer the server-resolved `icon_name` and
+            // `brand_color` (extracted from the stored manifest); fall
+            // back to the package_key suffix for legacy rows.
             const pkg = packages.find((p) => p.package_id === c.package_id);
-            const iconName = pkg ? pkg.package_key.split(".").pop() || "package" : "package";
-            const Icon = getNodeIcon(undefined, iconName);
+            const iconName =
+              pkg?.icon_name?.trim() ||
+              pkg?.package_key.split(".").pop() ||
+              "package";
+            const brandColor = pkg?.brand_color ?? undefined;
+            const Icon = getNodeIcon(undefined, iconName, brandColor);
 
             return (
               <div

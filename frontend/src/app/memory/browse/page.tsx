@@ -40,6 +40,8 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Brain, Plus, User, FolderOpen } from 'lucide-react';
 
+import BrainNetwork from "@/components/BrainNetwork";
+
 import type {
   MemoryEntry,
   MemoryScopeRef,
@@ -274,9 +276,19 @@ export default function MemoryBrowsePage() {
       {/* ============ Header ============ */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 flex-wrap">
-          <h2 className="text-lg font-semibold font-heading text-foreground">
-            {t('browse.title')}
-          </h2>
+
+          <div className="flex items-center gap-2 ">
+
+                   <BrainNetwork width="min(150px,100px)" />
+
+                  <h2 className="text-lg font-semibold font-heading text-foreground">
+
+                    {t('browse.title')}
+
+                  </h2>
+          </div>
+
+
           {activeScope && (
             <ScopeBadge
               scope_type={activeScope.scope_type}

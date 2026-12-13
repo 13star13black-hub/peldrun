@@ -90,10 +90,18 @@ export default function ConnectorPackageDetailPage() {
       <div className="flex items-start justify-between gap-3 mb-6 flex-wrap">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 mb-1 flex-wrap">
-            {/* Dynamically resolve icon from package_key (e.g. "telegram") */}
+            {/* Display metadata resolved server-side: the backend
+                extracts `icon_name` and `brand_color` from the
+                stored manifest and ships them on the DTO. Falls
+                back to the package_key suffix for legacy rows
+                that predate the manifest fields. */}
             {(() => {
-              const iconName = pkg.package_key.split(".").pop() || "package";
-              const Icon = getNodeIcon(undefined, iconName);
+              const iconName =
+                pkg.icon_name?.trim() ||
+                pkg.package_key.split(".").pop() ||
+                "package";
+              const brandColor = pkg.brand_color ?? undefined;
+              const Icon = getNodeIcon(undefined, iconName, brandColor);
               return <Icon size={20} className="text-primary shrink-0" />;
             })()}
             <h1 className="text-2xl font-bold truncate">{pkg.name}</h1>
