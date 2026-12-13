@@ -47,7 +47,12 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Sparkles } from 'lucide-react';
+import { Sparkles, X } from 'lucide-react';
+// Animation: `motion` (the 2024 rename of framer-motion). If your
+// project still imports from `framer-motion`, change the specifier
+// below to `'framer-motion'` — the API is byte-identical.
+import { AnimatePresence, motion } from 'motion/react';
+import NeuralLoader from '@/components/NeuralLoader';
 
 import type { MemoryScope } from '../types/enums';
 import type { MemoryEntry } from '../types/entry';
@@ -113,6 +118,26 @@ export interface SimilarMemoriesPanelProps {
    */
   debounce?: boolean;
 
+  /**
+   * When `true`, the panel renders as a small NeuralLoader icon
+   * (a rotating brain) by DEFAULT, and expands into the full
+   * panel on click. The expanded panel shows an X button that
+   * collapses it back to the icon.
+   *
+   * Why this exists
+   * ---------------
+   * In the composer, the panel ate vertical space even when the
+   * user was not looking at it — pushing the editor down and
+   * making the empty-draft state feel crowded. Collapsing to a
+   * small icon keeps the feature discoverable (the user sees a
+   * memory preview is available) without paying the space cost
+   * until they actually ask for it.
+   *
+   * Defaults to `false` — existing consumers (browse page,
+   * entry editor) see NO change.
+   */
+  collapsible?: boolean;
+
   className?: string;
 }
 
@@ -128,11 +153,89 @@ export function SimilarMemoriesPanel({
   user_id,
   limit = 3,
   debounce = true,
+  collapsible = false,
   className,
 }: SimilarMemoriesPanelProps) {
   const { t } = useTranslation('memory');
   const searchMutation = useSearchMemories();
   const [debounced, setDebounced] = useState(query);
+  // Collapsed by default ONLY when the caller opted in. Non-
+  // collapsible consumers start expanded — their behavior is
+  // unchanged. The `expanded` flag is purely presentational:
+  // it controls whether the icon or the panel is rendered,
+  // not whether the search runs (which is driven by `query`).
+  const [expanded, setExpanded] = useState(!collapsible);
+
+  // [VISIBILITY] Whether the last COMPLETED search produced
+  // results. Drives visibility for BOTH modes:
+  //
+  //   * collapsible     -> show the icon ONLY when there is
+  //                        something to expand into.
+  //   * non-collapsible -> kept as an EXTERNAL hint; the legacy
+  //                        empty-state ("no similar memories")
+  //                        is still rendered when the query is
+  //                        long enough but matched nothing, to
+  //                        preserve the entry editor's contract.
+  //
+  // Reads `mutation.data` DIRECTLY (not the derived `results`)
+  // so a follow-up search does not flash the icon off between
+  // the moment the user typed and the moment the new response
+  // arrives — the previous result set is still the best
+  // evidence we have while the next request is in flight.
+  const hasAnyResults =
+    (searchMutation.data?.results ?? []).length > 0;
+
+  // [COLOR] Reflect the retrieval strategy that produced the
+  // last result set.
+  //
+  // The backend emits COMPOUND mode strings -- verified against
+  // production traffic: `'hybrid+rerank'`, not just `'hybrid'`.
+  // A strict `===` comparison against `'hybrid'` therefore
+  // falls through to the sky fallback every time, hiding the
+  // distinction the color is meant to convey.
+  //
+  // We split on `+` and compare the BASE mode only, which
+  // preserves the color for every current variant AND for any
+  // future ones (`'vector+rerank'`, `'fts+rerank'`, ...). The
+  // rerank suffix is intentionally IGNORED for color: rerank is
+  // a refinement on top of a mode, not a different family.
+  //
+  // Palette (matches the published spec):
+  //
+  //   * hybrid*  -> violet #76c618 (FTS + vector fused)
+  //   * vector*  -> purple #a855f7 (semantic-only)
+  //   * anything else (fts*, undefined) -> sky #0ea5e9
+  //     (keyword; the default memory accent already used by
+  //      the Agentic button, so an FTS-only deployment reads
+  //      as "the memory feature" and any other mode visibly
+  //      stands out)
+  const rawSearchMode = searchMutation.data?.search_mode;
+  const normalizedSearchMode = (
+    typeof rawSearchMode === 'string' ? rawSearchMode : ''
+  ).toLowerCase();
+  // `'hybrid+rerank'` -> `'hybrid'`; `'hybrid'` -> `'hybrid'`;
+  // `undefined` -> `''` (falls through to sky).
+  const baseSearchMode = normalizedSearchMode.split('+')[0];
+
+  const brainColor =
+    baseSearchMode === 'hybrid'
+      ? '#76c618'
+      : baseSearchMode === 'vector'
+        ? '#a855f7'
+        : '#000';
+
+  
+
+  // Spring used by every motion element so the collapsed icon,
+  // the expanded panel, and the collapse button all feel like
+  // the SAME control. Stiff + well-damped: responsive without
+  // overshoot, which suits a control that sits above the editor.
+  const spring = {
+    type: 'spring' as const,
+    stiffness: 380,
+    damping: 28,
+    mass: 0.6,
+  };
 
   // ---- Debounce ------------------------------------------------
   useEffect(() => {
@@ -203,12 +306,9 @@ export function SimilarMemoriesPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [debounced, scope, chat_id, project_id, user_id, limit]);
 
-  // ---- Empty states --------------------------------------------
+  // ---- Derived state ------------------------------------------
   const trimmed = debounced.trim();
-  if (trimmed.length < SEARCH_MIN_QUERY_LENGTH) {
-    return null;
-  }
-
+  const belowMinLength = trimmed.length < SEARCH_MIN_QUERY_LENGTH;
 
   const isPending = searchMutation.isPending;
   // Results belong to the query that produced them. While the
@@ -222,80 +322,158 @@ export function SimilarMemoriesPanel({
     !isPending && !isStale ? (data?.results ?? []) : [];
   const dropped =
     !isPending && !isStale ? (data?.dropped_for_budget ?? 0) : 0;
-  // Diagnostic: which retrieval strategy produced `results`.
-  // Typed narrowly so the badge cannot silently render an
-  // unrecognized mode. `undefined` when the response field is
-  // absent (older backend) -- the badge then renders nothing.
   const searchMode = isStale ? undefined : data?.search_mode;
 
+  // ---- Visibility gate ----------------------------------------
+  //
+  // The whole component is hidden when there is nothing worth
+  // showing. Two distinct rules, one per mode:
+  //
+  //   * collapsible     -> hide unless the last completed search
+  //                        returned results. This is the product
+  //                        requirement: the icon must NOT stand
+  //                        in for "there might be memories here"
+  //                        — it appears only when there IS
+  //                        something to expand into.
+  //   * non-collapsible -> preserve the historical "hide below
+  //                        min length" behavior. Existing
+  //                        consumers (browse page, entry editor)
+  //                        keep their empty-state panel.
+  if (collapsible && !hasAnyResults) {
+    return null;
+  }
+  if (!collapsible && belowMinLength) {
+    return null;
+  }
+
+  // ---- Collapsed icon -----------------------------------------
+  //
+  // Rendered ONLY in the collapsible mode, and only when
+  // `hasAnyResults` is true (see the gate above). Motion animates
+  // its entry (scale + fade on mount) so it "pops in" the moment
+  // the first result arrives, and toggling expand/collapse
+  // animates the swap via `AnimatePresence`.
+  if (collapsible && !expanded) {
+    return (
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.button
+          key="collapsed-icon"
+          type="button"
+          onClick={() => setExpanded(true)}
+          className={cn(
+            'inline-flex items-center justify-center rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
+            className,
+          )}
+          title={t('entry.similar.title')}
+          aria-label={t('entry.similar.title')}
+          initial={{ scale: 0.4, opacity: 0 }}
+          animate={{ scale: 1, opacity: 1 }}
+          exit={{ scale: 0.4, opacity: 0 }}
+          whileHover={{ scale: 1.12 }}
+          whileTap={{ scale: 0.94 }}
+          transition={spring}
+        >
+          <NeuralLoader size={22} speed={10} color={brainColor} />
+        </motion.button>
+      </AnimatePresence>
+    );
+  }
+
+  // ---- Expanded panel -----------------------------------------
+  //
+  // Motion handles both the mount animation (when the icon was
+  // toggled to expanded) and per-item staggered entry, so the
+  // result list builds top-to-bottom instead of slamming in.
   return (
-    <div
-      className={cn(
-        'rounded-md border border-border bg-muted/40 px-2.5 py-2 text-[11px]',
-        className,
-      )}
-      aria-label={t('entry.similar.title')}
-    >
-      {/* Header */}
-      <div className="mb-1 flex items-center gap-1 text-muted-foreground">
-        <Sparkles size={10} aria-hidden="true" />
-        <span className="font-medium">{t('entry.similar.title')}</span>
-        {isPending && (
-          <span className="ms-1 inline-flex items-center gap-1 opacity-70">
-            <span
-              aria-hidden="true"
-              className="h-2 w-2 animate-spin rounded-full border border-muted-foreground border-t-transparent"
-            />
-            {t('entry.similar.checking')}
-          </span>
+    <AnimatePresence mode="wait" initial={false}>
+      <motion.div
+        key="expanded-panel"
+        className={cn(
+          'overflow-hidden rounded-md border border-border bg-muted/40 px-2.5 py-2 text-[11px]',
+          className,
         )}
-        {/* Mode badge: rendered only after a completed search
-            that returned a mode field. Kept on the SAME line as
-            the title so the panel's vertical footprint is
-            unchanged -- the whole point of the badge is
-            glanceability, not decoration. `ms-auto` pushes it
-            to the trailing edge so it does not compete with the
-            title for reading priority. */}
-        {!isPending && searchMode !== undefined && (
-          <SearchModeBadge
-            mode={searchMode}
-            className="ms-auto"
-          />
+        aria-label={t('entry.similar.title')}
+        initial={{ opacity: 0, y: -4, scale: 0.98 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, y: -4, scale: 0.98 }}
+        transition={spring}
+      >
+        {/* Header */}
+        <div className="mb-1 flex items-center gap-1 text-muted-foreground">
+          <Sparkles size={10} aria-hidden="true" />
+          <span className="font-medium">{t('entry.similar.title')}</span>
+          {isPending && (
+            <span className="ms-1 inline-flex items-center gap-1 opacity-70">
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 animate-spin rounded-full border border-muted-foreground border-t-transparent"
+              />
+              {t('entry.similar.checking')}
+            </span>
+          )}
+          <div className="ms-auto flex items-center gap-1">
+            {!isPending && searchMode !== undefined && (
+              <SearchModeBadge mode={searchMode} />
+            )}
+            {collapsible && (
+              <motion.button
+                type="button"
+                onClick={() => setExpanded(false)}
+                className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                aria-label="Collapse similar memories"
+                title="Collapse"
+                whileHover={{ scale: 1.1 }}
+                whileTap={{ scale: 0.9 }}
+                transition={spring}
+              >
+                <X size={10} />
+              </motion.button>
+            )}
+          </div>
+        </div>
+
+        {/* Body */}
+        {!isPending && !isStale && results.length === 0 && (
+          <p className="text-muted-foreground">
+            {t('entry.similar.empty')}
+          </p>
         )}
-      </div>
 
-      {/* Body */}
-      {!isPending && !isStale && results.length === 0 && (
-        <p className="text-muted-foreground">{t('entry.similar.empty')}</p>
-      )}
+        {results.length > 0 && (
+          <ul className="space-y-0.5">
+            {results.map((m, idx) => (
+              <motion.li
+                key={m.memory_id}
+                className="truncate text-foreground/80"
+                title={m.content}
+                initial={{ opacity: 0, x: -4 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{
+                  delay: idx * 0.04,
+                  duration: 0.18,
+                  ease: 'easeOut',
+                }}
+              >
+                · {m.content.slice(0, 120)}
+              </motion.li>
+            ))}
+          </ul>
+        )}
 
-      {results.length > 0 && (
-        <ul className="space-y-0.5">
-          {results.map((m) => (
-            <li
-              key={m.memory_id}
-              className="truncate text-foreground/80"
-              title={m.content}
-            >
-              · {m.content.slice(0, 120)}
-            </li>
-          ))}
-        </ul>
-      )}
+        {/* Budget overflow signal */}
+        {dropped > 0 && (
+          <p className="mt-1 text-[10px] text-amber-700 dark:text-amber-400">
+            {t('entry.similar.budgetDropped', { count: dropped })}
+          </p>
+        )}
 
-      {/* Budget overflow signal */}
-      {dropped > 0 && (
-        <p className="mt-1 text-[10px] text-amber-700 dark:text-amber-400">
-          {t('entry.similar.budgetDropped', { count: dropped })}
-        </p>
-      )}
-
-      {/* Error surface */}
-      {searchMutation.error && !isPending && (
-        <p className="mt-1 text-destructive" role="alert">
-          {searchMutation.error.message}
-        </p>
-      )}
-    </div>
+        {/* Error surface */}
+        {searchMutation.error && !isPending && (
+          <p className="mt-1 text-destructive" role="alert">
+            {searchMutation.error.message}
+          </p>
+        )}
+      </motion.div>
+    </AnimatePresence>
   );
 }

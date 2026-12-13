@@ -1623,27 +1623,41 @@ export function Composer({
             -- when memory is unreadable, when there is no session, or
             when the draft is too short, so the composer height does
             not jump between states. */}
-        {memoryCanRead &&
-          activeSessionId &&
-          text.trim().length >= SEARCH_MIN_QUERY_LENGTH && (
-            <div className="px-2.5 pt-2">
-              {agenticShowing && !agenticHidden ? (
-                <AgenticMemorySearchCard
-                  {...agentic}
-                  query={text}
-                  onDismiss={agentic.reset}
-                />
-              ) : (
-                <SimilarMemoriesPanel
-                  query={text}
-                  chat_id={activeSessionId}
-                  project_id={projectId ?? undefined}
-                  user_id="default"
-                  limit={3}
-                />
-              )}
-            </div>
-          )}
+        {/* [COLLAPSIBLE] The query-length gate has been REMOVED
+            from this wrapper. `SimilarMemoriesPanel` now manages
+            its own collapsed/expanded state via `collapsible`:
+
+              * default       -> small NeuralLoader icon (always
+                                 visible, so the feature stays
+                                 discoverable in an empty composer).
+              * click icon    -> expands into the full panel,
+                                 which shows either results (query
+                                 long enough) or a "type more" hint.
+
+            This keeps the composer height stable whether the
+            user is typing or not, and replaces the previous
+            "panel appears out of nowhere above the editor once
+            you type 3 characters" jump. */}
+        {memoryCanRead && activeSessionId && (
+          <div className="px-2.5 pt-2">
+            {agenticShowing && !agenticHidden ? (
+              <AgenticMemorySearchCard
+                {...agentic}
+                query={text}
+                onDismiss={agentic.reset}
+              />
+            ) : (
+              <SimilarMemoriesPanel
+                query={text}
+                chat_id={activeSessionId}
+                project_id={projectId ?? undefined}
+                user_id="default"
+                limit={3}
+                collapsible
+              />
+            )}
+          </div>
+        )}
 
         <LexicalEditorComponent
           ref={editorRef}

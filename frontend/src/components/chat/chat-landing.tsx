@@ -12,6 +12,7 @@ import React, {
 
 import NeuralLoaderV3 from "@/components/NeuralLoaderV3";
 
+
 import {
   Bot,
   MessageSquare,
@@ -1217,27 +1218,30 @@ export function ChatLanding({
             The outer gate keeps the strip absent (not merely empty)
             when memory is unreadable or when the draft is too short,
             so the composer height does not jump between states. */}
-        {memoryCanRead &&
-          landingChatId &&
-          inputValue.trim().length >= SEARCH_MIN_QUERY_LENGTH && (
-            <div className="px-2.5 pt-2">
-              {agenticShowing && !agenticHidden ? (
-                <AgenticMemorySearchCard
-                  {...agentic}
-                  query={inputValue}
-                  onDismiss={agentic.reset}
-                />
-              ) : (
-                <SimilarMemoriesPanel
-                  query={inputValue}
-                  chat_id={landingChatId}
-                  project_id={projectId ?? undefined}
-                  user_id="default"
-                  limit={3}
-                />
-              )}
-            </div>
-          )}
+        {/* [COLLAPSIBLE] Mirrors composer.tsx — see that file's
+            comment for the full rationale. The query-length gate
+            has been removed here so the collapsed NeuralLoader
+            icon stays discoverable on an empty composer. */}
+        {memoryCanRead && landingChatId && (
+          <div className="px-2.5 pt-2">
+            {agenticShowing && !agenticHidden ? (
+              <AgenticMemorySearchCard
+                {...agentic}
+                query={inputValue}
+                onDismiss={agentic.reset}
+              />
+            ) : (
+              <SimilarMemoriesPanel
+                query={inputValue}
+                chat_id={landingChatId}
+                project_id={projectId ?? undefined}
+                user_id="default"
+                limit={3}
+                collapsible
+              />
+            )}
+          </div>
+        )}
 
         {/* Lexical Omnibar Editor */}
         <div className="w-full">
