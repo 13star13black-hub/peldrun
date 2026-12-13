@@ -67,6 +67,7 @@ const REQUIRES_CREDENTIAL = new Set([
   "telegram.sendMessage",
   "email.send",
   "discord.sendMessage",
+  "max.sendMessage",
 ]);
 
 interface FallbackPort {

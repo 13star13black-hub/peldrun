@@ -186,7 +186,10 @@ class TestConnectionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     channel_kind: (
-        Literal["telegram", "email", "webhook", "fake"] | None
+        Literal[
+            "telegram", "email", "webhook", "fake", "max", "discord"
+        ]
+        | None
     ) = None
 
 

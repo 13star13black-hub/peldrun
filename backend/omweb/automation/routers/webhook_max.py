@@ -67,6 +67,22 @@ _HANDLED_UPDATE_TYPES = frozenset(
 )
 
 
+def _now_iso() -> str:
+    """UTC ISO-8601 fallback for deliveries that omit a timestamp.
+
+    ``received_at`` must never be empty: support ingestion and the case
+    timeline treat it as required, and an empty string silently degrades
+    those records instead of failing loudly.
+    """
+    from datetime import datetime, timezone
+
+    return (
+        datetime.now(tz=timezone.utc)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
 def _extract_message_fields(
     update: dict[str, Any],
 ) -> dict[str, Any] | None:
@@ -133,18 +149,20 @@ def _extract_message_fields(
             text = ""
 
         timestamp = msg.get("timestamp")
-        received_at = ""
+        received_at = _now_iso()
         if isinstance(timestamp, (int, float)):
             # MAX sends unix milliseconds.
             from datetime import datetime, timezone
-            seconds = float(timestamp) / 1000.0
-            received_at = (
-                datetime.fromtimestamp(
-                    seconds, tz=timezone.utc
+
+            try:
+                seconds = float(timestamp) / 1000.0
+                received_at = (
+                    datetime.fromtimestamp(seconds, tz=timezone.utc)
+                    .isoformat()
+                    .replace("+00:00", "Z")
                 )
-                .isoformat()
-                .replace("+00:00", "Z")
-            )
+            except (ValueError, OSError, OverflowError):
+                pass
 
         return {
             "channel_kind": "max",
@@ -181,9 +199,12 @@ def _extract_message_fields(
             "sender_external_id": str(user_id),
             "sender_display_name": display_name,
             "content": "/start",
-            "received_at": "",
-            "thread_key": (
-                str(chat_id) if chat_id is not None else None
+            "received_at": _now_iso(),
+            # bot_started often omits chat_id. Fall back to the user id
+            # so the reply node has a valid DM target instead of an
+            # empty thread_key.
+            "thread_key": str(
+                chat_id if chat_id is not None else user_id
             ),
             "attachments": [],
             "raw_payload": update,

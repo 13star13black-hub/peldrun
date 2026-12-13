@@ -97,7 +97,7 @@ MAX_SEND_DEFINITION = NodeDefinition(
                 ),
             },
         },
-        "required": ["chat_id", "text"],
+        "required": ["text"],
         "additionalProperties": False,
     },
     output_schema={
@@ -123,9 +123,14 @@ MAX_SEND_DEFINITION = NodeDefinition(
             {
                 "name": "chat_id",
                 "type": "expression",
-                "label": "Chat ID",
-                "required": True,
+                "label": "Chat ID (optional)",
+                "required": False,
                 "placeholder": "{{trigger.thread_key}}",
+                "description": (
+                    "Leave empty to reply in the originating chat. "
+                    "Use {{trigger.sender_external_id}} to answer a user "
+                    "in a direct message instead."
+                ),
             },
             {
                 "name": "text",

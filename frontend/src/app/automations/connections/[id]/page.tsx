@@ -54,6 +54,7 @@ import {
 import { ConnectionSecretsPanel } from "@/features/automation/components/ConnectionSecretsPanel";
 import { ConnectionEventsSummary } from "@/features/automation/components/ConnectionEventsSummary";
 import { MaxCertificateBanner } from "@/features/automation/components/MaxCertificateBanner";
+import { MaxConfigEditor } from "@/features/automation/components/MaxConfigEditor";
 import {
   formatDateTime,
   formatRelativeTime,
@@ -388,6 +389,14 @@ function ConnectionConfigEditor({
   const [jsonError, setJsonError] = useState<string | null>(null);
 
   const isDiscord = packageKey === "discord";
+  const isMax = packageKey === "max";
+
+  // Inbound transport. Gateway is the default: real-time delivery with
+  // no public URL or tunnel. Polling is the REST fallback for networks
+  // that block outbound WebSockets, and needs a channel allowlist.
+  const [mode, setMode] = useState<"gateway" | "polling">(() =>
+    config?.mode === "polling" ? "polling" : "gateway",
+  );
   const busy =
     updateConfig.isPending || start.isPending || stop.isPending;
 
@@ -407,9 +416,18 @@ function ConnectionConfigEditor({
 
   const handleSaveChannels = () => {
     const cleaned = channels.map((c) => c.trim()).filter(Boolean);
+    // Polling has no global inbox: refuse an empty allowlist instead of
+    // silently leaving inbound disabled.
+    if (mode === "polling" && cleaned.length === 0) {
+      showToast.error(
+        "Polling needs at least one channel",
+        "Add a channel id, or switch the transport to Gateway.",
+      );
+      return;
+    }
     const rest: Record<string, unknown> = { ...(config ?? {}) };
     delete rest.channel_id;
-    void persist({ ...rest, channel_ids: cleaned });
+    void persist({ ...rest, mode, channel_ids: cleaned });
   };
 
   const handleSaveJson = () => {
@@ -429,7 +447,7 @@ function ConnectionConfigEditor({
   };
 
   return (
-    <section className="mb-6 border border-border rounded-lg p-4">
+    <section className="mb-6 border border-border rounded-md shadow-md p-4 bg-card">
       <div className="flex items-center justify-between mb-3">
         <h2 className="text-sm font-semibold">Configuration</h2>
         <span className="text-[10px] text-muted-foreground">
@@ -438,19 +456,58 @@ function ConnectionConfigEditor({
       </div>
 
       {isDiscord ? (
-        <div className="space-y-2">
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium">
+              Inbound transport
+            </label>
+            <div className="flex gap-2">
+              {(["gateway", "polling"] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setMode(value)}
+                  disabled={busy}
+                  className={`flex-1 px-2.5 py-1.5 rounded-md border text-xs ${
+                    mode === value
+                      ? "border-primary bg-primary/10 text-foreground font-medium"
+                      : "border-border text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {value === "gateway"
+                    ? "Gateway (real-time)"
+                    : "Polling (REST)"}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {mode === "gateway"
+                ? "WebSocket to Discord. Real-time, no public URL or tunnel needed. Receives every channel the bot can see."
+                : "Periodic REST reads. Use only when outbound WebSockets are blocked. Requires the channel allowlist below."}
+            </p>
+          </div>
+
           <label className="block text-xs font-medium">
-            Channel allowlist (optional)
+            {mode === "gateway"
+              ? "Channel allowlist (optional)"
+              : "Watched channel IDs (required)"}
           </label>
           <p className="text-[11px] text-muted-foreground">
-            Gateway mode receives messages from every channel the bot can
-            see. Leave this empty to accept all of them, or list specific
-            channel ids to restrict inbound to those channels. Get an id
-            via right-click → Copy Channel ID (Developer Mode).
+            {mode === "gateway"
+              ? "Leave empty to accept every channel the bot can see, or list ids to restrict inbound. Get an id via right-click → Copy Channel ID (Developer Mode)."
+              : "Polling drains only the channels listed here. Get an id from Discord via right-click → Copy Channel ID (requires Developer Mode)."}
           </p>
           {channels.length === 0 && (
-            <div className="text-[11px] text-emerald-600 dark:text-emerald-400">
-              Empty allowlist — accepting messages from all channels.
+            <div
+              className={`text-[11px] ${
+                mode === "gateway"
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : "text-amber-600 dark:text-amber-400"
+              }`}
+            >
+              {mode === "gateway"
+                ? "Empty allowlist — accepting messages from all channels."
+                : "No channels configured yet — inbound polling is disabled."}
             </div>
           )}
           {channels.map((value, idx) => (
@@ -499,6 +556,13 @@ function ConnectionConfigEditor({
             </Button>
           </div>
         </div>
+      ) : isMax ? (
+        <MaxConfigEditor
+          connectionId={connectionId}
+          config={config}
+          busy={busy}
+          onSave={persist}
+        />
       ) : (
         <div className="space-y-2">
           <textarea

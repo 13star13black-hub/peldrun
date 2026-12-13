@@ -164,6 +164,33 @@ async function request<T>(
 }
 
 // ---------------------------------------------------------------------------
+// MAX certificate contracts
+// ---------------------------------------------------------------------------
+//
+// These endpoints are declared with `include_in_schema=False` on the
+// backend, so they never appear in the generated OpenAPI schema. The
+// shapes are therefore hand-written here and kept in sync with
+// `automation/routers/max_cert.py`.
+
+export interface MaxCertificateStatus {
+  exists: boolean;
+  path: string;
+  size_bytes: number;
+  sha256: string | null;
+  error?: string;
+}
+
+export interface MaxCertificateDownloadResult extends MaxCertificateStatus {
+  downloaded: boolean;
+  source_url: string | null;
+}
+
+export interface MaxCertificateDeleteResult {
+  deleted: boolean;
+  path: string;
+}
+
+// ---------------------------------------------------------------------------
 // API surface
 // ---------------------------------------------------------------------------
 
@@ -462,6 +489,19 @@ export const automationApi = {
       request<Schemas["PackageListResponse"]>(`connectors${qs(params)}`, { signal }),
     get: (id: string, signal?: AbortSignal) =>
       request<Schemas["PackageResponse"]>(`connectors/${id}`, { signal }),
+  },
+
+  maxCertificate: {
+    status: (signal?: AbortSignal) =>
+      request<MaxCertificateStatus>("max/certificate/status", { signal }),
+    download: () =>
+      request<MaxCertificateDownloadResult>("max/certificate/download", {
+        method: "POST",
+      }),
+    remove: () =>
+      request<MaxCertificateDeleteResult>("max/certificate", {
+        method: "DELETE",
+      }),
   },
 } as const;
 

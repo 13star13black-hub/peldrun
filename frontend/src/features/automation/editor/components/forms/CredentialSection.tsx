@@ -53,6 +53,9 @@ export const CREDENTIAL_SLOTS: Record<string, CredentialSlot[]> = {
   "discord.sendMessage": [
     { slot: "discord", channelKind: "discord", label: "Discord Connection" },
   ],
+  "max.sendMessage": [
+    { slot: "max", channelKind: "max", label: "MAX Connection" },
+  ],
 };
 
 /** Returns the slot list for a node type, or an empty array. */

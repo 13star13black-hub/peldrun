@@ -38,6 +38,36 @@ from omweb.automation.shared.errors import ExecutionError
 from omweb.automation.shared.signals import RunPausedForApproval
 
 
+def _resolve_trigger_chat(ctx: object) -> str | None:
+    """Recover the originating MAX chat id from the trigger payload.
+
+    The inbound payload exposes the chat as ``thread_key`` (see
+    ``InboundMessage``); ``chat_id`` is checked for older payload
+    shapes, and the raw MAX recipient as a last resort. The sender id
+    is deliberately NOT used automatically -- silently turning a group
+    reply into a direct message would be a surprising behaviour change.
+    """
+    if not isinstance(ctx, dict):
+        return None
+    trigger = ctx.get("trigger")
+    if not isinstance(trigger, dict):
+        return None
+    for key in ("thread_key", "chat_id"):
+        value = trigger.get(key)
+        if isinstance(value, (str, int)) and str(value).strip():
+            return str(value).strip()
+    raw = trigger.get("raw_payload")
+    if isinstance(raw, dict):
+        message = raw.get("message")
+        if isinstance(message, dict):
+            recipient = message.get("recipient")
+            if isinstance(recipient, dict):
+                value = recipient.get("chat_id")
+                if isinstance(value, (str, int)) and str(value).strip():
+                    return str(value).strip()
+    return None
+
+
 class MaxSendExecutor:
     """Enqueue a MAX message for the outbox worker."""
 
@@ -84,8 +114,16 @@ class MaxSendExecutor:
                 },
             )
 
+        # chat_id is optional: an explicit value wins, otherwise reply
+        # to the chat the triggering message arrived on.
         raw_chat_id = params.get("chat_id")
-        if not isinstance(raw_chat_id, (str, int)):
+        chat_id = ""
+        chat_source = "trigger"
+        if isinstance(raw_chat_id, (str, int)):
+            chat_id = str(substitute(str(raw_chat_id), ctx)).strip()
+            if chat_id:
+                chat_source = "parameter"
+        elif raw_chat_id is not None:
             raise ExecutionError(
                 f"Node {node.id!r}: 'chat_id' must be a string or "
                 f"number.",
@@ -94,11 +132,13 @@ class MaxSendExecutor:
                     "node_id": node.id,
                 },
             )
-        chat_id = str(substitute(str(raw_chat_id), ctx)).strip()
+        if not chat_id:
+            chat_id = _resolve_trigger_chat(ctx) or ""
         if not chat_id:
             raise ExecutionError(
-                f"Node {node.id!r}: 'chat_id' resolved to an empty "
-                f"string.",
+                f"Node {node.id!r}: 'chat_id' is empty and this run has "
+                "no inbound MAX trigger to reply to. Set 'chat_id' "
+                "explicitly, or template it as {{trigger.thread_key}}.",
                 extra={
                     "reason": "empty_chat_id",
                     "node_id": node.id,
@@ -210,7 +250,10 @@ class MaxSendExecutor:
                 "connection_id": connection_id,
             },
             selected_outputs=("success",),
-            metadata={"decision_id": decision.decision_id},
+            metadata={
+                "decision_id": decision.decision_id,
+                "chat_source": chat_source,
+            },
         )
 
 

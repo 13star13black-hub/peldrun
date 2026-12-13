@@ -830,3 +830,48 @@ export function useConnectorPackage(id: string | undefined) {
     enabled: Boolean(id),
   });
 }
+
+// ── MAX trusted root certificate ────────────────────────────────────
+//
+// Kept under its own key branch so a connection mutation does not
+// refetch the certificate, and a certificate download does not
+// invalidate every connection list in the app.
+
+export const MAX_CERTIFICATE_QUERY_KEY = [
+  "automation",
+  "max",
+  "certificate",
+] as const;
+
+export function useMaxCertificateStatus() {
+  return useQuery({
+    queryKey: MAX_CERTIFICATE_QUERY_KEY,
+    queryFn: ({ signal }) => automationApi.maxCertificate.status(signal),
+    staleTime: 30_000,
+    retry: 1,
+  });
+}
+
+export function useDownloadMaxCertificate() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => automationApi.maxCertificate.download(),
+    onSuccess: (data) => {
+      qc.setQueryData(MAX_CERTIFICATE_QUERY_KEY, {
+        exists: data.exists,
+        path: data.path,
+        size_bytes: data.size_bytes,
+        sha256: data.sha256,
+      });
+    },
+  });
+}
+
+export function useRemoveMaxCertificate() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => automationApi.maxCertificate.remove(),
+    onSuccess: () =>
+      qc.invalidateQueries({ queryKey: MAX_CERTIFICATE_QUERY_KEY }),
+  });
+}
