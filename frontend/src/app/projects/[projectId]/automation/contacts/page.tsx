@@ -174,7 +174,7 @@ export default function ProjectContactsPage() {
             <Link
               key={c.contact_id}
               href={`/automations/contacts/${c.contact_id}`}
-              className="flex items-center gap-3 px-3 py-2.5 hover:bg-muted/30 transition-colors"
+              className="flex items-center gap-3 px-3 py-2.5 bg-card hover:bg-muted/30 transition-colors"
             >
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 mb-0.5 flex-wrap">

@@ -35,6 +35,8 @@ import { AutomationCard } from "./AutomationCard";
 import { EmptyState } from "./EmptyState";
 import type { Automation } from "../types";
 
+import { Icon } from '@/components/Icon/Icon';
+
 type StatusFilter = "enabled" | "paused" | "disabled" | "all";
 
 interface Props {
@@ -121,10 +123,12 @@ export function AutomationsPageShell({
       <div className="flex items-center justify-between mb-6">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Bot className="text-primary" size={24} />
+
+            <Icon name="bot" size={32} />
+
             {title}
           </h1>
-          <p className="text-muted-foreground text-sm mt-1">{description}</p>
+          <p className="text-muted-foreground text-xs mt-1">{description}</p>
         </div>
         <Link href={newHref}>
           <Button className="gap-2">

@@ -273,7 +273,7 @@ export default function CaseDetailPage() {
           </div>
 
           {/* Actions */}
-          <div className="p-4 space-y-2 flex-1">
+          <div className="p-4 space-y-2 flex flex-col bg-muted">
             <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Actions</h3>
 
             {(c as any).handling_mode === "human" && (
