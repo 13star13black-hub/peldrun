@@ -255,6 +255,31 @@ class SecurityPolicy(BaseModel):
         # check runs. Without expansion, `dir %USERPROFILE%` escapes.
         command = _expand_env_vars_for_check(command)
 
+        # Block compact CMD parent-directory navigation.
+        # CMD accepts `cd..` and `chdir..` without a space.
+        # Check each command in a chain, including commands after & or |.
+        if re.search(
+            r"(?:^|[&|]\s*)(?:cd|chdir)\s*\.\.(?:[\\/]|(?=\s|[&|]|$))",
+            command,
+            re.IGNORECASE,
+        ):
+            raise SecurityViolationError(
+                "Access denied: CMD parent-directory navigation is not permitted."
+            )
+
+        # Reject unresolved environment variables in directory-change commands.
+        # They may be expanded by CMD after this policy check.
+        if re.search(
+            r"(?:^|[&|]\s*)(?:cd|chdir)\b[^\r\n&|]*"
+            r"(?:%[A-Za-z_][A-Za-z0-9_]*%|\$env:[A-Za-z_][A-Za-z0-9_]*"
+            r"|\$\{[A-Za-z_][A-Za-z0-9_]*\})",
+            command,
+            re.IGNORECASE,
+        ):
+            raise SecurityViolationError(
+                "Access denied: Unresolved environment variable in directory-change command."
+            )
+
         # [F-6 FIX] Require word boundary before a Windows drive
         # path. Without the boundary, `https://` matches `s:/` and
         # legitimate URLs get false-positive blocked.
