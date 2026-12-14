@@ -1092,6 +1092,8 @@ async def start_run(req: RunRequest, background_tasks: BackgroundTasks):
                     llm_override.get("provider_name") or llm_override.get("provider")
                 )
                 s_data["agent_id"] = effective_agent
+                if "_peldrun_sandbox" in llm_override:
+                    s_data["peldrun_sandbox"] = llm_override["_peldrun_sandbox"]
                 if "reasoning_effort" in llm_override:
                     s_data["reasoning_effort"] = llm_override["reasoning_effort"]
                 # Persist multimodal attachments so the engine can re-resolve

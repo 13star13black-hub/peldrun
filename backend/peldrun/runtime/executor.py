@@ -618,15 +618,16 @@ class CoreRuntimeExecutor:
                         ws_root,
                     )
             except Exception as _sb_err:
-                logger.error(
-                    "Sandbox initialization failed for run %s: %s. "
-                    "Falling back to local execution (defense-in-depth "
-                    "via SecurityPolicy + sitecustomize remains active).",
+                logger.exception(
+                    "Sandbox initialization failed for run %s. "
+                    "Execution cannot continue with the requested isolation mode.",
                     run_id_str,
-                    _sb_err,
                 )
                 _active_sandbox = None
                 _sandbox_owner = False
+                raise RuntimeError(
+                    f"Sandbox initialization failed; execution was not started: {_sb_err}"
+                ) from _sb_err
 
         # 1. Initialize Diagnostics Collector
         diagnostics = DiagnosticsCollector(
