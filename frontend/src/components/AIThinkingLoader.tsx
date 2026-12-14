@@ -61,7 +61,7 @@ function resolveStatusMessage(
 
 const TEXT_ANIMATION_CLASS: Record<TextAnimation, string> = {
   fade: 'status-fade',
-  shimmer: 'status-shimmer',
+  shimmer: 'status-shimmer text-black',
   none: '',
 };
 
@@ -102,8 +102,8 @@ export default function AIThinkingLoader({
     >
       <NeuralLoaderV3 size={iconSize} color={color} speed={speed} />
 
-      <span className="inline-flex items-center font-medium">
-        
+      <span className="inline-flex items-center font-medium text-black">
+
 
         {showDots && (
           <span className="status-dots" aria-hidden="true">
@@ -117,7 +117,7 @@ export default function AIThinkingLoader({
       <span key={animationKey} className={animationClass}>
           {resolved}
         </span>
-        
+
     </div>
   );
 }

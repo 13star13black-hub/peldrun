@@ -45,7 +45,7 @@ export function LiveStatusIndicator({
       </div>
 
       <div className="flex items-center gap-2">
-        <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-background border border-border text-muted-foreground">
+        <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-background border border-border text-black">
           {elapsedSeconds}s
         </span>
       </div>

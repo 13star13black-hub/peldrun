@@ -64,6 +64,61 @@ if _WORKSPACE:
         if p and os.path.isdir(p)
     )
 
+    # [FONTS-FIX] Expand _READ_ALLOWED with system resource
+    # directories that third-party libraries read at import time.
+    # Without this, "import matplotlib" fails inside the sandbox:
+    #   - font_manager scans system font dirs via os.listdir /
+    #     os.stat (blocked by the audit hook);
+    #   - pandas / pytz read timezone data;
+    #   - urllib / requests read CA bundle files.
+    #
+    # These are READ-ONLY paths holding public data (OS fonts,
+    # tzdata, TLS roots) — safe to whitelist. No user secrets
+    # live under these directories.
+    _extra_read_dirs: List[str] = []
+    if os.name == "nt":
+        _systemroot = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        _fonts_dir = os.path.join(_systemroot, "Fonts")
+        if os.path.isdir(_fonts_dir):
+            _extra_read_dirs.append(os.path.realpath(_fonts_dir))
+    else:
+        for _d in (
+            "/usr/share/fonts",
+            "/usr/local/share/fonts",
+            "/etc/fonts",
+            "/System/Library/Fonts",
+            "/Library/Fonts",
+            "/usr/share/zoneinfo",
+            "/etc/ssl",
+            "/etc/pki",
+        ):
+            if os.path.isdir(_d):
+                _extra_read_dirs.append(os.path.realpath(_d))
+    if _extra_read_dirs:
+        _READ_ALLOWED = _READ_ALLOWED + tuple(_extra_read_dirs)
+
+    # [MPL-CONFIG-FIX] Redirect matplotlib's config/cache directory
+    # into the workspace and force the non-GUI Agg backend.
+    #
+    # Without these two env vars:
+    #   1. matplotlib writes its font cache to ~/.matplotlib (Unix)
+    #      or %APPDATA%\matplotlib (Windows) — writes outside the
+    #      workspace are blocked by the audit hook, so the very
+    #      first import of matplotlib raises PermissionError.
+    #   2. pyplot.subplots() may try to open a GUI window (TkAgg,
+    #      QtAgg) which fails in a headless subprocess.
+    #
+    # Setting MPLCONFIGDIR to a workspace subdir makes the cache
+    # write LEGAL (inside the jail). Setting MPLBACKEND=Agg forces
+    # the pure-Python/PNG backend which needs no display.
+    #
+    # These env vars MUST be set BEFORE matplotlib is imported.
+    # The audit hook is installed later in this file, so setting
+    # them here is safe (no audit events fired during env writes).
+    _mpl_config_dir = os.path.join(_ROOT, ".matplotlib")
+    os.environ.setdefault("MPLCONFIGDIR", _mpl_config_dir)
+    os.environ.setdefault("MPLBACKEND", "Agg")
+
     _IN_HOOK = False
     # Match '..' bounded by start/end, path separators, quotes, or
     # whitespace. Whitespace is essential because on Windows,

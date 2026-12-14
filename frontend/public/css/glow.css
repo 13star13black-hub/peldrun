@@ -267,8 +267,9 @@ opacity: .5;
   background-size: 200% auto;
   -webkit-background-clip: text;
   background-clip: text;
+
   -webkit-text-fill-color: transparent;
-  animation: statusShimmer 2.5s linear infinite;
+  animation: statusShimmer 3.5s linear infinite;
 }
 
 /* Bouncing dots (...) */

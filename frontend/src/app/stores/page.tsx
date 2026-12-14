@@ -9,8 +9,11 @@ import { BundleUploadModal } from "@/components/store/BundleUploadModal";
 import { BundleDetailsDrawer } from "@/components/store/BundleDetailsDrawer";
 
 import { useExtensionCatalog } from "./_hooks/useExtensionCatalog";
+import { useToolCatalog } from "./_hooks/useToolCatalog";
 import { CatalogExtensionDetailsModal } from "./_modals/CatalogExtensionDetailsModal";
 import { CatalogExtensionInstallModal } from "./_modals/CatalogExtensionInstallModal";
+import { CatalogToolDetailsModal } from "./_modals/CatalogToolDetailsModal";
+import { CatalogToolInstallModal } from "./_modals/CatalogToolInstallModal";
 
 import {
   DEFAULT_SECTION,
@@ -160,6 +163,7 @@ export default function StoresPage() {
     detailsBundle,
     setDetailsBundle,
   });
+  const toolCatalog = useToolCatalog(reload);
   const providerActions = useProviderActions({
     providers,
     setProviders,
@@ -278,22 +282,32 @@ export default function StoresPage() {
                 />
               )}
 
-              {activeSection === "tools" && (
-                <ToolsSection
-                  tools={tools}
-                  bundles={bundles}
-                  searchQuery={searchQuery}
-                  toolFilter={toolFilter}
-                  togglingToolId={toolActions.togglingToolId}
-                  onToggleTool={toolActions.handleToggleTool}
-                  onDeleteTool={toolActions.handleDeleteTool}
-                  onOpenBundleUpload={() => setIsBundleUploadOpen(true)}
-                  onOpenToolUpload={() => toolActions.openUploadModal("tool")}
-                  onBundleActivate={bundleActions.handleBundleActivate}
-                  onBundleDelete={bundleActions.handleBundleDelete}
-                  onBundleDetails={setDetailsBundle}
-                />
-              )}
+          {activeSection === "tools" && (
+            <ToolsSection
+              tools={tools}
+              bundles={bundles}
+              searchQuery={searchQuery}
+              toolFilter={toolFilter}
+              togglingToolId={toolActions.togglingToolId}
+              onToggleTool={toolActions.handleToggleTool}
+              onDeleteTool={toolActions.handleDeleteTool}
+              onOpenBundleUpload={() => setIsBundleUploadOpen(true)}
+              onOpenToolUpload={() => toolActions.openUploadModal("tool")}
+              onBundleActivate={bundleActions.handleBundleActivate}
+              onBundleDelete={bundleActions.handleBundleDelete}
+              onBundleDetails={setDetailsBundle}
+              catalogItems={toolCatalog.catalogItems}
+              isCatalogLoading={toolCatalog.isCatalogLoading}
+              isCatalogRefreshing={toolCatalog.isCatalogRefreshing}
+              catalogError={toolCatalog.catalogError}
+              catalogEnabled={toolCatalog.catalogEnabled}
+              installingCatalogId={toolCatalog.installingCatalogId}
+              onLoadCatalog={toolCatalog.fetchCatalog}
+              onRefreshCatalog={toolCatalog.refreshCatalog}
+              onInstallFromCatalog={toolCatalog.openInstallModal}
+              onOpenCatalogDetails={toolCatalog.openDetails}
+            />
+          )}
 
               {activeSection === "skills" && (
                 <SkillsSection
@@ -530,9 +544,41 @@ export default function StoresPage() {
       />
 
 
-      {/* Skill install (.zip) */}
-      <SkillUploadModal
-        open={skillActions.isUploadModalOpen}
+   {/* Tool catalog details modal.
+       Opened by `openDetails` (called from the "Details" button on
+       CatalogToolCard). Shows the item's metadata, install warnings,
+       and installability reason. The install action closes THIS modal
+       FIRST, then opens the install modal -- so the two never overlap. */}
+   <CatalogToolDetailsModal
+     open={toolCatalog.detailsItem !== null}
+     item={toolCatalog.detailsItem}
+     installing={
+       toolCatalog.installingCatalogId === toolCatalog.detailsItem?.id
+     }
+     onInstall={() => {
+       const item = toolCatalog.detailsItem;
+       if (!item) return;
+       toolCatalog.closeDetails();
+       toolCatalog.openInstallModal(item);
+     }}
+     onClose={toolCatalog.closeDetails}
+   />
+
+   {/* Tool catalog install modal.
+       Opened by `openInstallModal`. Renders simulated multi-phase
+       progress while the synchronous install runs on the backend,
+       then swaps to a REAL success/error banner. Mirrors
+       CatalogSkillInstallModal in pattern. */}
+   <CatalogToolInstallModal
+     open={toolCatalog.installModalItem !== null}
+     item={toolCatalog.installModalItem}
+     result={toolCatalog.installResult}
+     onClose={toolCatalog.closeInstallModal}
+   />
+
+   {/* Skill install (.zip) */}
+   <SkillUploadModal
+     open={skillActions.isUploadModalOpen}
         selectedFile={skillActions.selectedUploadFile}
         isUploading={skillActions.isUploading}
         onFileSelect={skillActions.setSelectedUploadFile}
