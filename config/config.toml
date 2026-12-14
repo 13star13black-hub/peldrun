@@ -29,13 +29,17 @@ retry_delay = 60
 privacy_mode = false
 
 [sandbox]
-use_sandbox = false
+use_sandbox = true
 image = "python:3.12-slim"
 work_dir = "/workspace"
-memory_limit = "1g"
+memory_limit = "3g"
 cpu_limit = 2
 timeout = 300
 network_enabled = false
+read_only_root = true
+cap_drop_all = true
+no_new_privileges = true
+pids_limit = 200
 
 [daytona]
 daytona_api_key = ""

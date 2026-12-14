@@ -107,6 +107,107 @@ def create_python_executor(
                 metadata={"error_code": "PYTHON_EMPTY_CODE"},
             )
 
+        # Check for an active Docker sandbox. If present, SKIP the
+        # audit-hook prelude: kernel-level isolation supersedes it,
+        # and the hook would false-positive on legitimate container
+        # operations (tempfiles, cache writes in /tmp which is
+        # mounted as tmpfs).
+        _sandbox_active = False
+        try:
+            from peldrun.sandbox.registry import lookup as _sb_lookup
+            _sandbox_active = _sb_lookup(ws_path) is not None
+        except Exception:
+            _sandbox_active = False
+
+        # Defense-in-depth: prepend an audit-hook prelude that blocks
+        # filesystem access outside the workspace. SKIPPED when a
+        # Docker sandbox is active (kernel isolation supersedes).
+        #
+        # Trade-off: a determined attacker could still evade via
+        # ctypes unhooking. The hook blocks os.system, subprocess,
+        # and all fs-write operations outside workspace, raising the
+        # bar from "trivially possible" to "requires deliberate
+        # evasion". Kernel-level isolation (Windows Job Object or
+        # AppContainer) is deferred to a follow-up PR.
+        sandbox_root = str(ws_path.resolve())
+        if _sandbox_active:
+            # Docker isolation is in effect; skip prelude.
+            _skip_prelude = True
+        else:
+            _skip_prelude = False
+        hook_prelude = (
+            "import sys as _peldrun_sys\n"
+            "import os as _peldrun_os\n"
+            f"_PELDRUN_ROOT = {sandbox_root!r}\n"
+            "_PELDRUN_READ_OK = tuple(\n"
+            "    p for p in (\n"
+            "        _peldrun_sys.prefix, _peldrun_sys.base_prefix,\n"
+            "        _peldrun_sys.exec_prefix, _peldrun_sys.base_exec_prefix,\n"
+            "        *(_peldrun_sys.path or []),\n"
+            "    )\n"
+            "    if p and _peldrun_os.path.isdir(p)\n"
+            ")\n"
+            "_PELDRUN_IN_HOOK = False\n"
+            "def _peldrun_audit(event, args):\n"
+            "    global _PELDRUN_IN_HOOK\n"
+            "    if _PELDRUN_IN_HOOK:\n"
+            "        return\n"
+            "    _PELDRUN_IN_HOOK = True\n"
+            "    try:\n"
+            "        if event in (\n"
+            "            'os.system', 'os.popen', 'subprocess.Popen',\n"
+            "            'os.exec', 'os.execv', 'os.execl',\n"
+            "            'os.execve', 'os.execvp', 'os.execvpe',\n"
+            "        ):\n"
+            "            raise PermissionError(\n"
+            "                f'Python sandbox: shell execution blocked: {event}'\n"
+            "            )\n"
+            "        if event in ('open', 'os.stat', 'os.lstat', 'os.scandir', 'os.listdir',\n"
+            "                     'os.chdir', 'os.remove', 'os.rmdir', 'os.unlink',\n"
+            "                     'os.mkdir', 'os.chmod', 'os.chown', 'os.truncate'):\n"
+            "            if not args or not isinstance(args[0], (str, bytes)):\n"
+            "                return\n"
+            "            try:\n"
+            "                p = _peldrun_os.path.realpath(str(args[0]))\n"
+            "            except (OSError, ValueError):\n"
+            "                return\n"
+            "            if p == _PELDRUN_ROOT or p.startswith(_PELDRUN_ROOT + _peldrun_os.sep):\n"
+            "                return\n"
+            "            if event in ('open', 'os.stat', 'os.lstat', 'os.scandir', 'os.listdir'):\n"
+            "                if event == 'open':\n"
+            "                    m = str(args[1]) if len(args) > 1 and args[1] is not None else 'r'\n"
+            "                    is_ro = 'r' in m and 'w' not in m and 'a' not in m and '+' not in m\n"
+            "                    if not is_ro:\n"
+            "                        raise PermissionError(\n"
+            "                            f'Python sandbox: {event} outside workspace blocked: {p}'\n"
+            "                        )\n"
+            "                if any(p.startswith(x) for x in _PELDRUN_READ_OK):\n"
+            "                    return\n"
+            "            raise PermissionError(\n"
+            "                f'Python sandbox: {event} outside workspace blocked: {p}'\n"
+            "            )\n"
+            "        if event in ('os.rename', 'os.link', 'os.symlink'):\n"
+            "            if len(args) < 2:\n"
+            "                return\n"
+            "            for path in args[:2]:\n"
+            "                if not isinstance(path, (str, bytes)):\n"
+            "                    continue\n"
+            "                try:\n"
+            "                    p = _peldrun_os.path.realpath(str(path))\n"
+            "                except (OSError, ValueError):\n"
+            "                    continue\n"
+            "                if p == _PELDRUN_ROOT or p.startswith(_PELDRUN_ROOT + _peldrun_os.sep):\n"
+            "                    continue\n"
+            "                raise PermissionError(\n"
+            "                    f'Python sandbox: {event} outside workspace blocked: {p}'\n"
+            "                )\n"
+            "    finally:\n"
+            "        _PELDRUN_IN_HOOK = False\n"
+            "_peldrun_sys.addaudithook(_peldrun_audit)\n"
+        )
+        if not _skip_prelude:
+            code = hook_prelude + code
+
         # M7.9: compute the effective timeout used for the execution
         # policy's outer budget. The inner subprocess timeout is
         # resolved by IsolatedShellTool via the settings, so we only

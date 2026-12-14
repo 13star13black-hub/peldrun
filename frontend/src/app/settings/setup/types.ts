@@ -276,13 +276,15 @@ export interface FullAppConfig {
     cpu_limit: number;
     timeout: number;
     network_enabled: boolean;
-  };
-  daytona: {
-    daytona_api_key: string;
-    daytona_server_url: string;
-    daytona_target: string;
-    sandbox_image_name: string;
-    VNC_password: string;
+    // Container hardening options. Consumed by
+    // `_normalize_sandbox_config()` in backend's `peldrun_engine.py`
+    // and passed to DockerSandbox. Safe defaults are `true` /
+    // `pids_limit=200` / `run_as_user=null` (use image default).
+    read_only_root: boolean;
+    cap_drop_all: boolean;
+    no_new_privileges: boolean;
+    pids_limit: number;
+    run_as_user: string | null;
   };
   mcp: { server_reference: string };
   runflow: { use_data_analysis_agent: boolean };

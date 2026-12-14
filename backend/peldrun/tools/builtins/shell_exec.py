@@ -148,6 +148,113 @@ def _build_spawn_kwargs() -> Dict[str, Any]:
     return {"start_new_session": True}
 
 
+# Inline interpreter flags that execute code passed as data.
+# check_command_paths uses regex over tokens, so obfuscated paths
+# like `open(chr(46)*2 + '/secret')` bypass it completely. Blocking
+# the inline code path forces callers to use either a script file
+# (paths visible in the command line) or `python_execute` (audit
+# hook at the syscall boundary).
+_INLINE_INTERPRETER_FLAGS: Dict[str, Set[str]] = {
+    "python": {"-c"},
+    "python2": {"-c"},
+    "python3": {"-c"},
+    "py": {"-c"},
+    "node": {"-e", "--eval", "-p", "--print"},
+    "nodejs": {"-e", "--eval", "-p", "--print"},
+    "perl": {"-e", "-E"},
+    "ruby": {"-e"},
+    "php": {"-r"},
+    "powershell": {"-c", "-command"},
+    "pwsh": {"-c", "-command"},
+}
+
+# Shells that can carry a nested command via `-c '...'`.
+_NESTED_SHELLS: Set[str] = {"bash", "sh", "zsh", "dash", "ksh"}
+
+
+def _detect_inline_interpreter(
+    command: str, depth: int = 0
+) -> Optional[tuple[str, str]]:
+    """
+    Detect if a shell command invokes an interpreter with an inline
+    code flag (e.g. `python -c "..."`, `node -e "..."`).
+
+    Recursively unwraps ``bash -c "..."`` / ``sh -c "..."`` to catch
+    nested invocations such as ``bash -c "python -c '...'"``.
+
+    Returns ``(interpreter_basename, matched_flag)`` or ``None``.
+    Best-effort: ``shlex.split`` failures return ``None`` (do not
+    block) so legitimate malformed commands still surface their real
+    error rather than a false-positive rejection.
+    """
+    if depth > 3:
+        return None  # Prevent runaway recursion on pathological input.
+
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return None
+    if len(tokens) < 2:
+        return None
+
+    interp = Path(tokens[0]).name.lower()
+    if interp.endswith(".exe"):
+        interp = interp[:-4]
+    # Strip version suffix: python3.12 -> python3, py2 -> py2 (unchanged).
+    if "." in interp and interp.startswith(("python", "py")):
+        interp = interp.split(".")[0]
+
+    # Recursive unwrap for nested shell invocations.
+    if interp in _NESTED_SHELLS:
+        for i, tok in enumerate(tokens[1:], start=1):
+            if tok == "-c" and i + 1 < len(tokens):
+                inner = " ".join(tokens[i + 1:])
+                return _detect_inline_interpreter(inner, depth + 1)
+        return None
+
+    flags = _INLINE_INTERPRETER_FLAGS.get(interp)
+    if not flags:
+        return None
+
+    for tok in tokens[1:]:
+        if tok.lower() in flags:
+            return (interp, tok)
+    return None
+
+
+# Python flags that disable sitecustomize loading. sitecustomize is how
+# our audit hook reaches EVERY Python subprocess. `python -S` skips the
+# site module entirely; `python -I` runs isolated mode (ignores
+# PYTHONPATH). Both would bypass the hook silently -- block them here.
+_PYTHON_SITECUSTOMIZE_BYPASS_FLAGS: Set[str] = {
+    "-S", "--no-site",
+    "-I", "--isolated",
+}
+
+
+def _detect_python_sitecustomize_bypass(
+    command: str,
+) -> Optional[tuple[str, str]]:
+    """Detect `python -S` / `python -I` which skip sitecustomize loading."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return None
+    if len(tokens) < 2:
+        return None
+    interp = Path(tokens[0]).name.lower()
+    if interp.endswith(".exe"):
+        interp = interp[:-4]
+    if "." in interp and interp.startswith(("python", "py")):
+        interp = interp.split(".")[0]
+    if interp not in ("python", "python2", "python3", "py"):
+        return None
+    for tok in tokens[1:]:
+        if tok in _PYTHON_SITECUSTOMIZE_BYPASS_FLAGS:
+            return (interp, tok)
+    return None
+
+
 class ShellExecArgs(BaseModel):
     """Pydantic schema defining arguments for ShellExecTool."""
     command: str = Field(..., description="The command-line instruction to execute.")
@@ -270,6 +377,24 @@ class ShellExecTool(BaseTool):
           * ``settings.max_output_chars``: output is truncated after
             execution to prevent runaway log capture.
         """
+        # ── Sandbox delegation ────────────────────────────────────
+        # If a Docker (or other) sandbox is registered for this
+        # workspace, route the command through it. The sandbox is
+        # created and registered by CoreRuntimeExecutor before tool
+        # execution; lookup here is a late check to catch cases
+        # where tools were instantiated before the sandbox existed.
+        _sandbox = None
+        try:
+            from peldrun.sandbox.registry import lookup as _sb_lookup
+            _sandbox = _sb_lookup(self.workspace_root)
+        except Exception:
+            _sandbox = None
+
+        if _sandbox is not None:
+            return await self._execute_via_sandbox(
+                _sandbox, command, timeout, working_subdir
+            )
+
         root_path = Path(self.workspace_root).resolve()
         target_dir = root_path
 
@@ -302,6 +427,62 @@ class ShellExecTool(BaseTool):
             timeout_val = float(timeout)
         else:
             timeout_val = float(self._settings_timeout)
+
+        # 2.5. Block inline interpreter execution (python -c, node -e,
+        #      powershell -c, etc.). Paths inside code passed as data
+        #      cannot be inspected by check_command_paths regex, so
+        #      obfuscation like `open(chr(46)*2 + '/secret')` would
+        #      otherwise bypass it. Applied to BOTH allowlist and
+        #      shell modes: the gap exists in both.
+        inline_hit = _detect_inline_interpreter(command)
+        if inline_hit is not None:
+            interp, flag = inline_hit
+            if interp in ("python", "python2", "python3", "py"):
+                hint = (
+                    "Use the 'python_execute' tool instead -- it runs "
+                    "the code with an audit hook that blocks filesystem "
+                    "access outside the workspace."
+                )
+            else:
+                hint = (
+                    "Write the code to a file inside the workspace and "
+                    "execute the file instead of passing it inline."
+                )
+            return ToolResult(
+                output=(
+                    f"Shell execution rejected: '{interp} {flag}' "
+                    f"(inline code) is not permitted via bash. {hint}"
+                ),
+                exit_code=1,
+                is_error=True,
+                metadata={
+                    "error_code": "INLINE_INTERPRETER_BLOCKED",
+                    "interpreter": interp,
+                    "flag": flag,
+                },
+            )
+
+        # 2.6. Block Python flags that bypass sitecustomize loading
+        #      (-S, --no-site, -I, --isolated). The sitecustomize hook
+        #      is how Python sandboxing reaches EVERY Python child;
+        #      these flags would disable it silently.
+        bypass_hit = _detect_python_sitecustomize_bypass(command)
+        if bypass_hit is not None:
+            interp, flag = bypass_hit
+            return ToolResult(
+                output=(
+                    f"Shell execution rejected: '{interp} {flag}' would "
+                    f"bypass the Python sandbox audit hook. Remove the "
+                    f"flag and retry."
+                ),
+                exit_code=1,
+                is_error=True,
+                metadata={
+                    "error_code": "PYTHON_SANDBOX_BYPASS_BLOCKED",
+                    "interpreter": interp,
+                    "flag": flag,
+                },
+            )
 
         # 3. Enforce the allowed-commands allowlist when configured.
         #
@@ -363,6 +544,25 @@ class ShellExecTool(BaseTool):
                         },
                     )
 
+            # Defense-in-depth: even in exec mode (no shell), tokens
+            # can be path arguments consumed by the child. Validate
+            # the reconstructed command line so absolute paths and
+            # '..' inside quoted code are caught before spawn.
+            try:
+                from peldrun.security.policy import SecurityPolicy as _SP
+                _sp = _SP(workspace_root=Path(self.workspace_root).resolve())
+                _sp.check_command_paths(" ".join(tokens))
+            except Exception as sec_err:
+                return ToolResult(
+                    output=str(sec_err),
+                    exit_code=1,
+                    is_error=True,
+                    metadata={
+                        "error_code": "PATH_ESCAPE_BLOCKED",
+                        "command": command,
+                    },
+                )
+
             # Compare by basename so absolute paths to allowed binaries
             # (e.g. /usr/bin/python) still match "python".
             first = Path(tokens[0]).name or tokens[0]
@@ -394,11 +594,72 @@ class ShellExecTool(BaseTool):
                 "PYTHONPATH", "PYTHONHOME",
             }
             proc_env = {k: v for k, v in os.environ.items() if k in allow_keys}
+        else:
+            proc_env = dict(os.environ)
+
+        # 4.5. Inject the Python audit-hook sitecustomize via PYTHONPATH.
+        #      sitecustomize.py installs a sys.audit hook that confines
+        #      EVERY Python subprocess (spawned via bash, python script.py,
+        #      etc.) to the workspace. Works cross-platform (Windows,
+        #      Linux, macOS) with no OS configuration needed.
+        try:
+            import peldrun as _peldrun_pkg
+            _audit_dir = str(
+                Path(_peldrun_pkg.__file__).parent / "sandbox" / "py_audit"
+            )
+        except Exception:
+            _audit_dir = str(
+                Path(__file__).resolve().parents[2] / "sandbox" / "py_audit"
+            )
+        if os.path.isdir(_audit_dir):
+            existing = proc_env.get("PYTHONPATH", "")
+            if _audit_dir not in existing.split(os.pathsep):
+                proc_env["PYTHONPATH"] = (
+                    _audit_dir + (os.pathsep + existing if existing else "")
+                )
+            proc_env["PELDRUN_WORKSPACE_ROOT"] = str(self.workspace_root)
+
+        # [F-3 FIX] Inject Node.js sandbox guard via NODE_OPTIONS.
+        # Node.js is otherwise completely unguarded -- `node script.js`
+        # would run with full user privileges. The guard.js intercepts
+        # fs.* operations and blocks child_process.
+        _node_guard = os.path.join(
+            os.path.dirname(_audit_dir), "node_audit", "guard.js"
+        )
+        if os.path.isfile(_node_guard):
+            existing_node_opts = proc_env.get("NODE_OPTIONS", "")
+            require_flag = f"--require {_node_guard}"
+            if "--require" not in existing_node_opts:
+                proc_env["NODE_OPTIONS"] = (
+                    (existing_node_opts + " " + require_flag).strip()
+                )
 
         # 5. Spawn the child in a NEW session / process group so that
         #    `_terminate_process_tree` can tear down the entire tree
         #    on timeout. See the module-level constants above for the
         #    rationale.
+
+        # Path containment validation (defense-in-depth).
+        # cwd is NOT a jail: a non-allowlist command like
+        # 'cat ../../secret' would otherwise read outside the
+        # workspace. Validate before spawn so no child is created
+        # for a rejected command.
+        if not use_allowlist_mode:
+            from peldrun.security.policy import SecurityPolicy as _SP
+            _sp = _SP(workspace_root=Path(self.workspace_root).resolve())
+            try:
+                _sp.check_command(command)
+            except Exception as sec_err:
+                return ToolResult(
+                    output=str(sec_err),
+                    exit_code=1,
+                    is_error=True,
+                    metadata={
+                        "error_code": "PATH_ESCAPE_BLOCKED",
+                        "command": command,
+                    },
+                )
+
         try:
             spawn_kwargs = _build_spawn_kwargs()
 
@@ -561,6 +822,98 @@ class ShellExecTool(BaseTool):
                 exit_code=1,
                 is_error=True,
             )
+
+    async def _execute_via_sandbox(
+        self,
+        sandbox: Any,
+        command: str,
+        timeout: Optional[float],
+        working_subdir: Optional[str],
+    ) -> ToolResult:
+        """
+        Execute via an active sandbox (Docker container, etc.).
+
+        Destructive-pattern check still runs BEFORE sandbox dispatch
+        (cheap, catches fork bombs, prevents wasting container exec
+        cycles on obviously-bad commands). Path-escape checks are
+        skipped because kernel isolation supersedes them.
+        """
+        # Cheap destructive check first
+        try:
+            from peldrun.security.policy import SecurityPolicy as _SP
+            _sp = _SP(workspace_root=Path(self.workspace_root).resolve())
+            _sp.check_destructive_only(command)
+        except Exception as sec_err:
+            return ToolResult(
+                output=str(sec_err),
+                exit_code=1,
+                is_error=True,
+                metadata={
+                    "error_code": "DESTRUCTIVE_COMMAND_BLOCKED",
+                    "command": command,
+                },
+            )
+
+        timeout_val = (
+            float(timeout)
+            if timeout is not None
+            else float(self._settings_timeout)
+        )
+
+        try:
+            sr = await sandbox.aexecute(
+                command=command,
+                timeout=timeout_val,
+                workdir=working_subdir,
+            )
+        except Exception as exc:
+            logger.warning("Sandbox execution error: %s", exc)
+            return ToolResult(
+                output=f"Sandbox execution error: {exc}",
+                exit_code=1,
+                is_error=True,
+                metadata={
+                    "error_code": "SANDBOX_EXECUTION_ERROR",
+                    "sandbox_type": type(sandbox).__name__,
+                },
+            )
+
+        output = sr.combined_output or ""
+        if not output:
+            if sr.exit_code == 0 and not sr.is_timeout:
+                output = (
+                    f"Command executed successfully with no output "
+                    f"(exit code 0, sandbox={type(sandbox).__name__})."
+                )
+            else:
+                output = (
+                    f"Command exited with code {sr.exit_code} and "
+                    f"produced no output (sandbox={type(sandbox).__name__})."
+                )
+
+        # Truncate to configured max output
+        if (
+            self._settings_max_output > 0
+            and len(output) > self._settings_max_output
+        ):
+            output = (
+                output[: self._settings_max_output]
+                + f"\n... [output truncated to "
+                f"{self._settings_max_output} characters]"
+            )
+
+        return ToolResult(
+            output=output,
+            exit_code=sr.exit_code,
+            is_error=(sr.exit_code != 0 or sr.is_timeout),
+            metadata={
+                "command": command,
+                "sandbox_type": type(sandbox).__name__,
+                "duration_seconds": sr.duration_seconds,
+                "is_timeout": sr.is_timeout,
+                "timeout_seconds": timeout_val,
+            },
+        )
 
     async def execute(self, command: str, timeout: Optional[float] = None, context: Optional[ToolExecutionContext] = None, **kwargs: Any) -> ToolResult:
         """Public alias maintaining backward compatibility.

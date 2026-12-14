@@ -37,6 +37,7 @@ import { resolveProviderId } from "@/lib/api/reasoning-capabilities";
 import { useChatStore } from "@/stores/chat-store";
 import { useAppStorage } from "@/hooks/use-app-storage";
 import { inferModelCapabilities, fetchServerMetadata } from "@/lib/modelMetadata";
+import { getSandboxOverrideForRequest } from "@/lib/sandbox-override-storage";
 import { LexicalEditorComponent } from "./composer/lexical-editor";
 import { LexicalEditorHandle } from "./composer/types";
 import {
@@ -1315,11 +1316,17 @@ export function Composer({
       // uploads actually landed. In the normal flow this matches
       // ``activeChatId`` anyway, but the explicit field protects
       // against any future divergence.
+      const _sandboxOverride = getSandboxOverrideForRequest();
       const sendResult = onSend(
         finalPromptText,
         undefined,
         {
           ...currentPayload,
+          // [SANDBOX-OVERRIDE] Per-chat Docker sandbox override from
+          // the header control (localStorage). When non-null, backend
+          // `start_run.py` copies it into `llm_override["_peldrun_sandbox"]`
+          // and `_resolve_sandbox_config` uses it ahead of `config.toml`.
+          ...(_sandboxOverride ? { peldrun_sandbox: _sandboxOverride } : {}),
           // [FIX-2.3 + FIX-CHAT-REFS] Structured workspace file
           // references (editor @-mentions + uploaded non-images).
           context_refs: contextRefs.length > 0 ? contextRefs : undefined,

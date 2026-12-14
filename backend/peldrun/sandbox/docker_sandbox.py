@@ -20,7 +20,11 @@ logger = logging.getLogger("peldrun.sandbox.docker_sandbox")
 
 
 class DockerSandboxConfig(SandboxConfig):
-    """Extended configuration schema for Docker-based sandbox environments."""
+    """Extended configuration schema for Docker-based sandbox environments.
+
+    Defaults are hardened for production deployment with unknown users.
+    The container is the security boundary (kernel-level isolation).
+    """
     image: str = Field(
         default="python:3.11-slim",
         description="Docker image tag used for container instantiation",
@@ -30,8 +34,12 @@ class DockerSandboxConfig(SandboxConfig):
         description="Prefix for uniquely generated container names",
     )
     network_disabled: bool = Field(
-        default=False,
-        description="Whether to isolate container from network access (--network none)",
+        default=True,
+        description=(
+            "Isolate container from network (--network none). Default "
+            "True for security. Set False explicitly when the workload "
+            "needs outbound network (e.g. 'pip install' from PyPI)."
+        ),
     )
     memory_limit: str = Field(
         default="2g",
@@ -45,6 +53,49 @@ class DockerSandboxConfig(SandboxConfig):
         default=True,
         description="Automatically prune container upon cleanup",
     )
+    # --- Hardening fields (defaults are safe for production) ---
+    read_only_root: bool = Field(
+        default=True,
+        description=(
+            "Mount container root filesystem read-only. Only /tmp "
+            "(tmpfs) and /workspace (bind mount) remain writable."
+        ),
+    )
+    # Default None: python:3.11-slim has no UID 1000 user, so
+    # --user 1000:1000 fails container startup with "no matching
+    # entries in passwd file". Set an explicit "UID:GID" only when
+    # the image actually provides that user (e.g. a custom image
+    # built with 'RUN useradd -m -u 1000 sandbox').
+    #
+    # Defense-in-depth note: with --cap-drop ALL, --read-only,
+    # --no-new-privileges, and --network none, even a root user
+    # inside the container cannot access the host except via the
+    # bind-mounted /workspace, and cannot escalate privileges.
+    # --user adds a second layer; it is not the primary boundary.
+    run_as_user: Optional[str] = Field(
+        default=None,
+        description=(
+            "UID:GID to run as inside container. Default None uses "
+            "the image default (root on python:3.11-slim). Set "
+            "explicitly only when the image provides that user. "
+            "For untrusted code, build a custom image with a "
+            "non-root user and set this to '1000:1000'."
+        ),
+    )
+    pids_limit: int = Field(
+        default=200,
+        description="Maximum process count (--pids-limit). Prevents fork bombs.",
+    )
+    cap_drop_all: bool = Field(
+        default=True,
+        description="Drop ALL Linux capabilities (--cap-drop ALL).",
+    )
+    no_new_privileges: bool = Field(
+        default=True,
+        description=(
+            "Set no-new-privileges. Prevents setuid privilege escalation."
+        ),
+    )
 
 
 class DockerSandbox(BaseSandbox):
@@ -57,8 +108,12 @@ class DockerSandbox(BaseSandbox):
         self,
         config: Optional[DockerSandboxConfig] = None,
         cmd_runner: Optional[Callable[[List[str], Optional[float]], Awaitable[Tuple[int, str, str]]]] = None,
+        security_policy: Optional[Any] = None,
     ) -> None:
-        super().__init__(config=config or DockerSandboxConfig())
+        super().__init__(
+            config=config or DockerSandboxConfig(),
+            security_policy=security_policy,
+        )
         self.docker_config: DockerSandboxConfig = self.config  # type: ignore[assignment]
         self._cmd_runner = cmd_runner
         self._container_id: Optional[str] = None
@@ -120,16 +175,48 @@ class DockerSandbox(BaseSandbox):
             if code != 0:
                 raise RuntimeError(f"Docker daemon is not running or unreachable: {err}")
 
-            # 2. Build docker run arguments
+            # 2. Build hardened docker run arguments
             cmd = [
                 "docker", "run", "-d",
                 "--name", self._container_name,
-                "-v", f"{abs_root}:/workspace",
+                "-v", f"{abs_root}:/workspace:rw",
                 "-w", "/workspace",
+                # --- Resource limits ---
                 "--memory", self.docker_config.memory_limit,
+                # Swap == memory prevents swap-abuse escapes
+                "--memory-swap", self.docker_config.memory_limit,
                 f"--cpus={self.docker_config.cpu_quota}",
+                "--pids-limit", str(self.docker_config.pids_limit),
+                "--ulimit", "nofile=1024:1024",
             ]
 
+            # --- Security hardening ---
+            if self.docker_config.read_only_root:
+                # Root filesystem read-only; only /tmp and /workspace
+                # are writable. Makes 'rm -rf /' inside container fail
+                # harmlessly.
+                cmd.extend([
+                    "--read-only",
+                    # 256 MB: 64 MB proved too tight for pip/npm
+                    # installs (they unpack archives into /tmp).
+                    # noexec/nosuid prevent running executables from
+                    # /tmp (defense against dropped-payload attacks).
+                    "--tmpfs", "/tmp:rw,noexec,nosuid,size=256m",
+                ])
+
+            if self.docker_config.cap_drop_all:
+                # Drop every Linux capability. Combined with
+                # --network none, removes most container escape vectors.
+                cmd.extend(["--cap-drop", "ALL"])
+
+            if self.docker_config.no_new_privileges:
+                # Blocks setuid/setgid escalation
+                cmd.extend(["--security-opt", "no-new-privileges:true"])
+
+            if self.docker_config.run_as_user:
+                cmd.extend(["--user", self.docker_config.run_as_user])
+
+            # --- Network ---
             if self.docker_config.network_disabled:
                 cmd.extend(["--network", "none"])
 
@@ -156,6 +243,33 @@ class DockerSandbox(BaseSandbox):
 
         effective_timeout = timeout if timeout is not None else self.config.default_timeout
         start_time = time.time()
+
+        # Pre-execution destructive-pattern check.
+        # Docker's kernel isolation is the primary defense for path
+        # escapes: 'cat /etc/passwd' inside the container reads the
+        # container's passwd, not the host's. So we check ONLY the
+        # destructive signatures (rm -rf /, mkfs, fork bomb, ...)
+        # -- not the path-escape regex, which would false-positive
+        # on legitimate container operations.
+        if self.security_policy is not None and hasattr(self.security_policy, "check_destructive_only"):
+            try:
+                self.security_policy.check_destructive_only(command)
+            except Exception as sec_err:
+                logger.warning(
+                    "Docker sandbox: destructive command blocked: %s", sec_err
+                )
+                return SandboxResult(
+                    stdout="",
+                    stderr=f"Security violation: {str(sec_err)}",
+                    exit_code=126,
+                    duration_seconds=0.0,
+                    is_timeout=False,
+                    metadata={
+                        "security_blocked": True,
+                        "command": command,
+                        "error_code": "DESTRUCTIVE_COMMAND_BLOCKED",
+                    },
+                )
 
         # Build execution directory
         exec_workdir = "/workspace"

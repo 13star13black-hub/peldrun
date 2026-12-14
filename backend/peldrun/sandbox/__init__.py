@@ -11,6 +11,11 @@ from typing import Any, Optional
 from peldrun.sandbox.base import BaseSandbox, SandboxConfig, SandboxResult
 from peldrun.sandbox.docker_sandbox import DockerSandbox, DockerSandboxConfig
 from peldrun.sandbox.local_process import LocalProcessSandbox
+from peldrun.sandbox.registry import (
+    lookup as lookup_active_sandbox,
+    register as register_sandbox,
+    unregister as unregister_sandbox,
+)
 
 
 def get_sandbox(
@@ -57,4 +62,8 @@ __all__ = [
     "DockerSandboxConfig",
     # Factory
     "get_sandbox",
+    # Registry
+    "lookup_active_sandbox",
+    "register_sandbox",
+    "unregister_sandbox",
 ]

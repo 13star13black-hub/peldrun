@@ -106,7 +106,7 @@ export function Sidebar({
       label: "Runtime & Execution",
       items: [
         { kind: "tab", id: "browser", label: "Browser & CDP", icon: <Globe size={14} /> },
-        { kind: "tab", id: "sandbox", label: "Docker & Daytona", icon: <Box size={14} /> },
+        { kind: "tab", id: "sandbox", label: "Sandbox & Docker", icon: <Box size={14} /> },
       ],
     },
     {

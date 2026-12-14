@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 from typing import Any, Dict, Optional
 from pydantic import BaseModel, Field
 
@@ -39,6 +40,7 @@ class IsolatedShellTool(BaseTool):
         workspace_root: Optional[str] = None,
         settings: Optional[Dict[str, Any]] = None,
         default_timeout: float = 60.0,
+        security_policy: Optional[Any] = None,
         **kwargs: Any,
     ):
         """
@@ -52,6 +54,16 @@ class IsolatedShellTool(BaseTool):
         """
         super().__init__()
         self.workspace_root = os.path.abspath(workspace_root or os.getcwd())
+
+        # Bind a SecurityPolicy so command path validation can run
+        # before every spawn. cwd alone is not a security boundary.
+        if security_policy is not None:
+            self.security_policy = security_policy
+        else:
+            from peldrun.security.policy import SecurityPolicy as _SP
+            self.security_policy = _SP(
+                workspace_root=Path(self.workspace_root).resolve()
+            )
 
         s: Dict[str, Any] = settings or {}
 
@@ -110,10 +122,116 @@ class IsolatedShellTool(BaseTool):
                 exit_code=1,
             )
 
+        # ── Sandbox delegation ────────────────────────────────────
+        # If a sandbox is registered for this workspace, route the
+        # command through it (kernel-level isolation).
+        _sandbox = None
+        try:
+            from peldrun.sandbox.registry import lookup as _sb_lookup
+            _sandbox = _sb_lookup(self.workspace_root)
+        except Exception:
+            _sandbox = None
+
+        if _sandbox is not None:
+            timeout_val = (
+                float(timeout) if timeout is not None
+                else float(self._settings_timeout)
+            )
+            try:
+                sr = await _sandbox.aexecute(
+                    command=command, timeout=timeout_val
+                )
+            except Exception as exc:
+                return ToolResult(
+                    output="",
+                    error=f"Sandbox execution error: {exc}",
+                    exit_code=1,
+                    is_error=True,
+                    metadata={
+                        "error_code": "SANDBOX_EXECUTION_ERROR",
+                        "sandbox_type": type(_sandbox).__name__,
+                    },
+                )
+
+            output = sr.combined_output or ""
+            if not output:
+                if sr.exit_code == 0 and not sr.is_timeout:
+                    output = (
+                        f"Command executed successfully with no "
+                        f"output (exit code 0, sandbox="
+                        f"{type(_sandbox).__name__})."
+                    )
+                else:
+                    output = (
+                        f"Command exited with code {sr.exit_code} "
+                        f"and produced no output (sandbox="
+                        f"{type(_sandbox).__name__})."
+                    )
+
+            if (
+                self._settings_max_output > 0
+                and len(output) > self._settings_max_output
+            ):
+                output = (
+                    output[: self._settings_max_output]
+                    + f"\n... [output truncated to "
+                    f"{self._settings_max_output} chars]"
+                )
+
+            return ToolResult(
+                output=output,
+                exit_code=sr.exit_code,
+                is_error=(sr.exit_code != 0 or sr.is_timeout),
+                metadata={
+                    "command": command,
+                    "sandbox_type": type(_sandbox).__name__,
+                    "duration_seconds": sr.duration_seconds,
+                    "is_timeout": sr.is_timeout,
+                },
+            )
+
+        # Validate that the command does not reference paths outside
+        # the workspace. Runs BEFORE spawn so no child is created for
+        # a rejected command.
+        try:
+            self.security_policy.check_command(command)
+        except Exception as sec_err:
+            return ToolResult(
+                output=str(sec_err),
+                error=str(sec_err),
+                exit_code=1,
+                is_error=True,
+                metadata={
+                    "error_code": "PATH_ESCAPE_BLOCKED",
+                    "command": command,
+                },
+            )
+
+        # Build env with Python audit-hook injection so any Python
+        # subprocess (via `python script.py`) is confined to workspace.
+        child_env = dict(os.environ)
+        try:
+            import peldrun as _peldrun_pkg
+            _audit_dir = str(
+                Path(_peldrun_pkg.__file__).parent / "sandbox" / "py_audit"
+            )
+        except Exception:
+            _audit_dir = str(
+                Path(__file__).resolve().parents[2] / "sandbox" / "py_audit"
+            )
+        if os.path.isdir(_audit_dir):
+            existing = child_env.get("PYTHONPATH", "")
+            if _audit_dir not in existing.split(os.pathsep):
+                child_env["PYTHONPATH"] = (
+                    _audit_dir + (os.pathsep + existing if existing else "")
+                )
+            child_env["PELDRUN_WORKSPACE_ROOT"] = str(self.workspace_root)
+
         try:
             process = await asyncio.create_subprocess_shell(
                 command,
                 cwd=self.workspace_root,
+                env=child_env,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )

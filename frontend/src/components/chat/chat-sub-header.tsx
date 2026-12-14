@@ -26,6 +26,7 @@ import { UsageBadgeGroup } from "@/components/chat/UsageBadges";
 import type { ChatUsageSummary } from "@/lib/types";
 import { ModeBadge } from "@/features/memory/components/ModeBadge";
 import { ExtractFromChatButton } from "@/features/memory/components/ExtractFromChatButton";
+import { SandboxOverrideControl } from "./sandbox-override-control";
 
 interface ChatSubHeaderProps {
   isFreshSession: boolean;
@@ -454,6 +455,12 @@ export function ChatSubHeader({
           toggle sits alongside them so all visibility controls are
           grouped in one place. */}
       <div className="flex items-center gap-2.5 shrink-0">
+        {/* Per-chat sandbox override control. Sits in the utility
+            zone alongside panel toggles. Value persists to
+            localStorage and is read by the composer via
+            `getSandboxOverrideForRequest()`. */}
+        <SandboxOverrideControl />
+
         {/* Middle-strip toggle: reveals or hides the session info
             and telemetry cluster in Zone 2. Uses the same
             open/close icon pattern as the adjacent panel toggles

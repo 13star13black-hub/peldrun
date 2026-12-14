@@ -1,3 +1,4 @@
+#backend\peldrun\sandbox\local_process.py
 """
 PELDRUN Core Local Process Sandbox Implementation.
 Executes commands and manages workspace files within a host-confined local directory.
@@ -70,6 +71,28 @@ class LocalProcessSandbox(BaseSandbox):
                     is_timeout=False,
                     metadata={"security_blocked": True, "command": command},
                 )
+        else:
+            # No security_policy bound: apply a minimal path
+            # containment check using the workspace_root so that
+            # '..' and absolute drive paths are still blocked.
+            if self.workspace_root:
+                from peldrun.security.policy import SecurityPolicy as _SP
+                _sp = _SP(workspace_root=Path(self.workspace_root).resolve())
+                try:
+                    _sp.check_command(command)
+                except SecurityViolationError as sec_err:
+                    return SandboxResult(
+                        stdout="",
+                        stderr=f"Security violation: {str(sec_err)}",
+                        exit_code=126,
+                        duration_seconds=0.0,
+                        is_timeout=False,
+                        metadata={
+                            "security_blocked": True,
+                            "command": command,
+                            "error_code": "PATH_ESCAPE_BLOCKED",
+                        },
+                    )
 
         # Determine target working directory
         if workdir:
@@ -88,6 +111,26 @@ class LocalProcessSandbox(BaseSandbox):
             process_env.update(self.config.environment_vars)
         if env:
             process_env.update(env)
+
+        # Inject sitecustomize audit-hook path so any Python child
+        # process (spawned by LocalProcessSandbox) inherits the same
+        # workspace confinement that ShellExecTool provides.
+        try:
+            import peldrun as _peldrun_pkg
+            _audit_dir = str(
+                Path(_peldrun_pkg.__file__).parent / "sandbox" / "py_audit"
+            )
+        except Exception:
+            _audit_dir = str(
+                Path(__file__).resolve().parents[1] / "sandbox" / "py_audit"
+            )
+        if os.path.isdir(_audit_dir):
+            existing = process_env.get("PYTHONPATH", "")
+            if _audit_dir not in existing.split(os.pathsep):
+                process_env["PYTHONPATH"] = (
+                    _audit_dir + (os.pathsep + existing if existing else "")
+                )
+            process_env["PELDRUN_WORKSPACE_ROOT"] = str(self.workspace_root)
 
         start_time = time.time()
         logger.debug("Sandbox executing: '%s' in %s", command, exec_dir)

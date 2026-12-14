@@ -40,6 +40,7 @@ import { useDelegationConfig } from "@/lib/delegation/use-delegation-config";
 import { resolveProviderId } from "@/lib/api/reasoning-capabilities";
 import { useAppStorage } from "@/hooks/use-app-storage";
 import { inferModelCapabilities, fetchServerMetadata } from "@/lib/modelMetadata";
+import { getSandboxOverrideForRequest } from "@/lib/sandbox-override-storage";
 import { LexicalEditorComponent } from "./composer/lexical-editor";
 import { LexicalEditorHandle } from "./composer/types";
 import { commandRegistry } from "./composer/registry/command-registry";
@@ -891,11 +892,17 @@ export function ChatLanding({
         fileName: ref.fileName,
       }));
 
+    // [SANDBOX-OVERRIDE] Per-chat override from header control.
+    const _sandboxOverride = getSandboxOverrideForRequest();
     const payloadOverride: any = {
       is_reasoning_model: isReasoningSupported,
       reasoning_effort: isReasoningSupported
         ? reasoningEffort || "none"
         : "none",
+      // Forwarded to `start_run.py` as `req.peldrun_sandbox`. When
+      // present, `_resolve_sandbox_config` uses it ahead of
+      // `config.toml [sandbox]`.
+      ...(_sandboxOverride ? { peldrun_sandbox: _sandboxOverride } : {}),
       // Attach web search flag (chat mode only)
       ...(execMode === "chat" && { web_search_enabled: webSearchEnabled }),
       // Attach delegation flag + policy (agent mode only).

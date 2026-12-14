@@ -172,6 +172,17 @@ class RunRequest(BaseModel):
     # delegate_task tool settings).
     delegation: Optional[Dict[str, Any]] = None
 
+    # Per-run sandbox override from the chat header control. When
+    # present, overrides the global `config.toml [sandbox]` section
+    # for this specific run. Shape matches the frontend payload
+    # (use_sandbox, image, memory_limit, cpu_limit, timeout,
+    # network_enabled, read_only_root, cap_drop_all, no_new_privileges,
+    # pids_limit, run_as_user).
+    #
+    # Precedence in peldrun_engine._resolve_sandbox_config:
+    #   active_llm["_peldrun_sandbox"] > config.toml [sandbox] > disabled
+    peldrun_sandbox: Optional[Dict[str, Any]] = None
+
     # Extensibility for Pause / Resume and Checkpoint Interruption Resumption
     checkpoint_id: Optional[str] = None
     resume_from_checkpoint: Optional[bool] = False

@@ -748,6 +748,11 @@ async def start_run(req: RunRequest, background_tasks: BackgroundTasks):
         from omweb.agents.delegation_policy import sanitize_delegation_config
 
         llm_override["delegation"] = sanitize_delegation_config(req.delegation)
+    # Per-run sandbox override from the chat header control. Stored
+    # under `_peldrun_sandbox` so `_resolve_sandbox_config` picks it
+    # up (precedence: override > config.toml > disabled).
+    if req.peldrun_sandbox:
+        llm_override["_peldrun_sandbox"] = req.peldrun_sandbox
     # [FIX-INVOKED-SKILLS] Forward explicit ``/<skill_id>`` invocations
     # from the chat composer. The frontend strips the ``/skill_id`` token
     # from the prompt after the user selects it from the typeahead menu,

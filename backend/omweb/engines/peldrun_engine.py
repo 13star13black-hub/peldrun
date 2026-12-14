@@ -657,6 +657,108 @@ def _is_tool_output_streaming_enabled() -> bool:
         return raw in ("1", "true", "yes", "on")
 
 
+# ---------------------------------------------------------------------------
+# Sandbox config resolution
+# ---------------------------------------------------------------------------
+
+
+def _load_sandbox_from_config_toml() -> Optional[Dict[str, Any]]:
+    """
+    Best-effort load of the ``[sandbox]`` section from config.toml.
+
+    Returns ``None`` on any failure (missing file, missing section,
+    tomllib unavailable, parse error). The engine treats ``None`` as
+    "sandbox not configured" and skips Docker activation -- local
+    execution with defense-in-depth remains active.
+    """
+    try:
+        try:
+            import tomllib
+        except ImportError:
+            try:
+                import tomli as tomllib  # type: ignore[import-not-found]
+            except ImportError:
+                return None
+        from omweb.config import CONFIG_DIR
+        cfg_path = CONFIG_DIR / "config.toml"
+        if not cfg_path.exists():
+            return None
+        with open(cfg_path, "rb") as f:
+            data = tomllib.load(f)
+        section = data.get("sandbox")
+        if isinstance(section, dict):
+            return section
+    except Exception as exc:
+        logger.debug(
+            "Could not read [sandbox] from config.toml: %s", exc
+        )
+    return None
+
+
+def _normalize_sandbox_config(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Translate frontend/TOML field names to executor-native keys.
+
+    Frontend keys: use_sandbox, image, memory_limit, cpu_limit,
+                   timeout, network_enabled, work_dir
+    Executor keys: enabled, image, memory_limit, cpu_limit, timeout,
+                   network_enabled, read_only_root, run_as_user,
+                   pids_limit, cap_drop_all, no_new_privileges
+
+    Keys present in ``raw`` win over defaults. Hardening fields
+    (read_only_root, cap_drop_all, ...) default to safe values when
+    absent so a minimal frontend payload still produces a hardened
+    container.
+    """
+    return {
+        "enabled": bool(
+            raw.get("use_sandbox", raw.get("enabled", False))
+        ),
+        "image": str(raw.get("image") or "python:3.11-slim"),
+        "memory_limit": str(raw.get("memory_limit") or "2g"),
+        "cpu_limit": float(raw.get("cpu_limit", 1.0)),
+        "timeout": float(raw.get("timeout", 60.0)),
+        "network_enabled": bool(raw.get("network_enabled", False)),
+        # Hardening (safe defaults match DockerSandboxConfig)
+        "read_only_root": bool(raw.get("read_only_root", True)),
+        "run_as_user": raw.get("run_as_user"),  # None by default
+        "pids_limit": int(raw.get("pids_limit", 200)),
+        "cap_drop_all": bool(raw.get("cap_drop_all", True)),
+        "no_new_privileges": bool(raw.get("no_new_privileges", True)),
+    }
+
+
+def _resolve_sandbox_config(
+    active_llm: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Resolve the effective sandbox configuration for a run.
+
+    Precedence (highest first):
+      1. Per-run override ``active_llm["_peldrun_sandbox"]``
+      2. Application config ``config.toml [sandbox]``
+      3. Disabled (``{"enabled": False}``)
+
+    The returned dict always has an ``enabled`` key. When ``enabled``
+    is falsy, the executor skips Docker activation and the run uses
+    local execution with defense-in-depth (SecurityPolicy +
+    sitecustomize audit hook + inline interpreter blocking).
+    """
+    # 1. Per-run override
+    if isinstance(active_llm, dict):
+        override = active_llm.get("_peldrun_sandbox")
+        if isinstance(override, dict):
+            return _normalize_sandbox_config(override)
+
+    # 2. Application config
+    app_cfg = _load_sandbox_from_config_toml()
+    if isinstance(app_cfg, dict):
+        return _normalize_sandbox_config(app_cfg)
+
+    # 3. Disabled fallback
+    return {"enabled": False}
+
+
 class PeldrunEngine(ExecutionEngine):
     """Isolated Web execution adapter powered by local PELDRUN Core."""
 
@@ -894,15 +996,125 @@ class PeldrunEngine(ExecutionEngine):
         ws_path_str = str(ws_path)
 
         def _scan_workspace_files() -> Dict[str, Path]:
+            """
+            Enumerate regular files under ``project_dir``, skipping
+            symlinks and Windows junctions.
+
+            Why: ``Path.rglob("*")`` follows Windows junctions in
+            Python 3.12+ -- ``os.walk``'s default ``followlinks=False``
+            does NOT protect against junctions because they are reparse
+            points, not symlinks. A single junction like ``junc_out ->
+            D:\\`` therefore triggers a full drive traversal on EVERY
+            artifact scan, saturating disk I/O and freezing the host.
+
+            Defense layers:
+              1. os.walk(followlinks=False) -- skips POSIX symlinks
+              2. Explicit is_symlink() per dir -- belt & braces
+              3. is_junction() check (Python 3.12+) -- Windows gap
+              4. path.resolve().relative_to(workspace) -- final gate
+            """
             scanned: Dict[str, Path] = {}
             if not project_dir.exists():
                 return scanned
-            for file_path in project_dir.rglob("*"):
-                if file_path.is_file():
-                    rel_parts = file_path.relative_to(project_dir).parts
-                    if any(part.startswith(".") for part in rel_parts):
+
+            try:
+                root_resolved = project_dir.resolve()
+            except OSError:
+                return scanned
+
+            for dirpath, dirnames, filenames in os.walk(
+                project_dir, followlinks=False
+            ):
+                kept: List[str] = []
+                for d in dirnames:
+                    dp = Path(dirpath) / d
+                    try:
+                        is_sym = dp.is_symlink()
+                        is_junc = hasattr(dp, "is_junction") and dp.is_junction()
+                        if is_sym or is_junc:
+                            # SECURITY: escape artifact (junction or symlink)
+                            # pointing outside. Remove immediately.
+                            # os.rmdir on a Windows junction removes the
+                            # reparse point WITHOUT touching the target.
+                            try:
+                                rel_log = str(
+                                    dp.relative_to(project_dir)
+                                ).replace("\\", "/")
+                            except ValueError:
+                                rel_log = d
+                            try:
+                                if is_junc:
+                                    os.rmdir(dp)
+                                else:
+                                    try:
+                                        dp.unlink()
+                                    except (
+                                        IsADirectoryError,
+                                        PermissionError,
+                                    ):
+                                        os.rmdir(dp)
+                                logger.warning(
+                                    "[SECURITY] Removed %s in workspace: '%s'",
+                                    "junction" if is_junc else "symlink",
+                                    rel_log,
+                                )
+                            except OSError as rm_err:
+                                logger.error(
+                                    "[SECURITY] Failed to remove %s '%s': %s",
+                                    "junction" if is_junc else "symlink",
+                                    rel_log,
+                                    rm_err,
+                                )
+                            continue
+                        dp.resolve().relative_to(root_resolved)
+                    except (OSError, ValueError):
                         continue
-                    canonical_rel = str(file_path.relative_to(project_dir)).replace("\\", "/")
+                    kept.append(d)
+                dirnames[:] = kept
+
+                for fname in filenames:
+                    file_path = Path(dirpath) / fname
+                    try:
+                        is_sym = file_path.is_symlink()
+                        is_junc = (
+                            hasattr(file_path, "is_junction")
+                            and file_path.is_junction()
+                        )
+                        if is_sym or is_junc:
+                            try:
+                                rel_log = str(
+                                    file_path.relative_to(project_dir)
+                                ).replace("\\", "/")
+                            except ValueError:
+                                rel_log = fname
+                            try:
+                                file_path.unlink()
+                                logger.warning(
+                                    "[SECURITY] Removed file %s: '%s'",
+                                    "junction" if is_junc else "symlink",
+                                    rel_log,
+                                )
+                            except OSError as rm_err:
+                                logger.error(
+                                    "[SECURITY] Failed to remove file %s "
+                                    "'%s': %s",
+                                    "junction" if is_junc else "symlink",
+                                    rel_log,
+                                    rm_err,
+                                )
+                            continue
+                        file_path.resolve().relative_to(root_resolved)
+                    except (OSError, ValueError):
+                        continue
+                    if not file_path.is_file():
+                        continue
+                    try:
+                        rel = file_path.relative_to(project_dir)
+                    except ValueError:
+                        continue
+                    if any(p.startswith(".") for p in rel.parts):
+                        continue
+                    canonical_rel = str(rel).replace("\\", "/")
                     scanned[canonical_rel] = file_path
             return scanned
 
@@ -1773,6 +1985,26 @@ class PeldrunEngine(ExecutionEngine):
             temperature=float(active_llm.get("temperature", 0.2)),
         )
 
+        # ── Sandbox config activation ──────────────────────────────
+        # Resolve the sandbox configuration for this run so
+        # CoreRuntimeExecutor can create a DockerSandbox and register
+        # it before any tool executes. Tools then look up the sandbox
+        # from ``peldrun.sandbox.registry`` at execution time.
+        #
+        # Precedence (highest first):
+        #   1. Per-run override in ``active_llm["_peldrun_sandbox"]``
+        #      (used by the composer to tweak settings per-chat)
+        #   2. ``config.toml`` ``[sandbox]`` section (saved by
+        #      /api/config from the Setup UI)
+        #   3. Disabled (safe default -- local execution with
+        #      defense-in-depth via SecurityPolicy + sitecustomize)
+        #
+        # Frontend keys (use_sandbox, cpu_limit, timeout,
+        # network_enabled) are translated to executor-native keys
+        # (enabled, cpu_limit, timeout, network_enabled) here so the
+        # executor does not need to know about frontend field names.
+        _sandbox_config = _resolve_sandbox_config(active_llm)
+
         run_metadata: Dict[str, Any] = {
             "model_name": model_name,
             "chat_id": chat_id,
@@ -1780,6 +2012,12 @@ class PeldrunEngine(ExecutionEngine):
             "session_dir": str(session_dir),
             "project_rules": project_rules,
             "sidecar": sidecar,
+            # Sandbox activation payload -- consumed by
+            # CoreRuntimeExecutor.execute() in peldrun/runtime/executor.py.
+            # See ``_resolve_sandbox_config`` above for the resolution
+            # precedence and ``_normalize_sandbox_config`` for the
+            # field translation.
+            "sandbox_config": _sandbox_config,
             # [B14 FIX] ``context_messages`` and ``context_usage`` are
             # NOT set here. The executor assembles them internally
             # from the raw inputs above (sidecar + prompt +

@@ -517,6 +517,117 @@ class CoreRuntimeExecutor:
             self._run_children.setdefault(parent_run_id, set()).add(run_id_str)
             self._run_parents[run_id_str] = parent_run_id
 
+        # ─────────────────────────────────────────────────────────────
+        # Sandbox activation.
+        #
+        # If the caller requested Docker isolation (via
+        # ``request.metadata["sandbox_config"]["enabled"]``), create
+        # and register a DockerSandbox for this workspace BEFORE any
+        # tool executes. Shell-like tools look up the sandbox from
+        # the registry at execution time (see
+        # ``peldrun.sandbox.registry``).
+        #
+        # Delegated child runs inherit the parent's sandbox: they
+        # find it in the registry and reuse it. Only the owner
+        # (creator) unregisters and cleans up.
+        #
+        # Failure to create the sandbox degrades gracefully -- the
+        # run continues with local execution and defense-in-depth
+        # (SecurityPolicy + sitecustomize) remains active.
+        # ─────────────────────────────────────────────────────────────
+        _active_sandbox: Optional[Any] = None
+        _sandbox_owner: bool = False
+        _sandbox_config = (
+            request.metadata.get("sandbox_config")
+            if isinstance(request.metadata, dict)
+            else None
+        )
+        if _sandbox_config and _sandbox_config.get("enabled"):
+            try:
+                from peldrun.sandbox import get_sandbox as _get_sandbox
+                from peldrun.sandbox.registry import (
+                    lookup as _sb_lookup,
+                    register as _sb_register,
+                )
+
+                # Reuse parent's sandbox if already registered.
+                _existing = _sb_lookup(ws_root)
+                if _existing is not None:
+                    _active_sandbox = _existing
+                    logger.info(
+                        "Run %s inheriting active sandbox %s for "
+                        "workspace %s",
+                        run_id_str,
+                        type(_existing).__name__,
+                        ws_root,
+                    )
+                else:
+                    # Translate frontend config keys to backend
+                    # DockerSandboxConfig field names.
+                    _sb_kwargs = {
+                        "image": _sandbox_config.get(
+                            "image", "python:3.11-slim"
+                        ),
+                        "memory_limit": _sandbox_config.get(
+                            "memory_limit", "2g"
+                        ),
+                        # Frontend uses cpu_limit; backend field is cpu_quota.
+                        "cpu_quota": float(
+                            _sandbox_config.get("cpu_limit", 1.0)
+                        ),
+                        # Frontend uses timeout; backend field is default_timeout.
+                        "default_timeout": float(
+                            _sandbox_config.get("timeout", 60.0)
+                        ),
+                        # Frontend uses network_enabled; backend field is
+                        # network_disabled (inverted).
+                        "network_disabled": not bool(
+                            _sandbox_config.get("network_enabled", False)
+                        ),
+                        # Hardening fields (default safe).
+                        "read_only_root": bool(
+                            _sandbox_config.get("read_only_root", True)
+                        ),
+                        "run_as_user": _sandbox_config.get(
+                            "run_as_user", "1000:1000"
+                        ),
+                        "pids_limit": int(
+                            _sandbox_config.get("pids_limit", 200)
+                        ),
+                        "cap_drop_all": bool(
+                            _sandbox_config.get("cap_drop_all", True)
+                        ),
+                        "no_new_privileges": bool(
+                            _sandbox_config.get(
+                                "no_new_privileges", True
+                            )
+                        ),
+                    }
+                    _active_sandbox = _get_sandbox(
+                        sandbox_type="docker",
+                        workspace_root=ws_root,
+                        **_sb_kwargs,
+                    )
+                    await _active_sandbox.ainitialize()
+                    _sb_register(ws_root, _active_sandbox)
+                    _sandbox_owner = True
+                    logger.info(
+                        "DockerSandbox activated for run %s "
+                        "(workspace=%s)",
+                        run_id_str,
+                        ws_root,
+                    )
+            except Exception as _sb_err:
+                logger.error(
+                    "Sandbox initialization failed for run %s: %s. "
+                    "Falling back to local execution (defense-in-depth "
+                    "via SecurityPolicy + sitecustomize remains active).",
+                    run_id_str,
+                    _sb_err,
+                )
+                _active_sandbox = None
+                _sandbox_owner = False
+
         # 1. Initialize Diagnostics Collector
         diagnostics = DiagnosticsCollector(
             run_id=run_id_str,
@@ -1987,7 +2098,40 @@ class CoreRuntimeExecutor:
                 except Exception as drain_err:
                     logger.debug("Event drain cleanup notice for run %s: %s", run_id_str, drain_err)
 
+            # Sandbox cleanup (only the owner tears down the container).
+            if _sandbox_owner and _active_sandbox is not None:
+                try:
+                    from peldrun.sandbox.registry import (
+                        unregister as _sb_unregister,
+                    )
+                    _sb_unregister(ws_root)
+                except Exception as _sb_unreg_err:
+                    logger.debug(
+                        "Sandbox unregister failed: %s", _sb_unreg_err
+                    )
+                try:
+                    await _active_sandbox.acleanup()
+                except Exception as _sb_cleanup_err:
+                    logger.debug(
+                        "Sandbox cleanup failed: %s", _sb_cleanup_err
+                    )
+
         completed_time = time.time()
+
+        # Idempotent sandbox cleanup (covers post-processing paths
+        # that don't go through the try/finally above).
+        if _sandbox_owner and _active_sandbox is not None:
+            try:
+                from peldrun.sandbox.registry import (
+                    unregister as _sb_unregister,
+                )
+                _sb_unregister(ws_root)
+            except Exception:
+                pass
+            try:
+                await _active_sandbox.acleanup()
+            except Exception:
+                pass
 
         if execution_state is None:
             diag = diagnostics.finalize(status=RunStatus.FAILED, failure_reason="No state produced.")
