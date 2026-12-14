@@ -59,7 +59,7 @@ from __future__ import annotations
 import json
 import logging
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from dataclasses import dataclass
 from typing import Any
@@ -492,6 +492,80 @@ class SqlSupportRepository:
             .all()
         )
         return [self._to_message(r) for r in rows]
+
+    async def list_recent_messages(
+        self,
+        *,
+        project_id: str,
+        case_id: str | None = None,
+        contact_id: str | None = None,
+        limit: int = 10,
+        exclude_external_message_id: str | None = None,
+    ) -> list[CaseMessage]:
+        """Last ``limit`` inbound/outbound messages, oldest first.
+
+        Isolation is enforced in SQL: the JOIN on ``cases`` pins
+        the rows to ``project_id`` (a project id or the global
+        sentinel), so a foreign ``case_id`` or ``contact_id``
+        yields ``[]``. Exactly one of ``case_id`` / ``contact_id``
+        must be given.
+
+        Filters:
+          * direction in (inbound, outbound) -- drafts, notes and
+            system events are excluded.
+          * delivery_status is NULL or != "failed" -- failed outbound
+            attempts must not pollute the LLM context. NOTE: the
+            string "failed" is an assumption from the plan; adjust
+            here if the channel adapter uses a different sentinel.
+          * exclude_external_message_id -- drops the CURRENT inbound
+            message (already passed via ``trigger.content``) so the
+            agent does not see it twice.
+        """
+        if not project_id or not project_id.strip():
+            raise ValueError("project_id must be non-empty.")
+        if (case_id is None) == (contact_id is None):
+            raise ValueError(
+                "Provide exactly one of case_id or contact_id."
+            )
+        if limit < 1:
+            raise ValueError("limit must be >= 1.")
+
+        stmt = (
+            select(CaseMessageModel)
+            .join(CaseModel, CaseModel.id == CaseMessageModel.case_id)
+            .where(CaseModel.project_id == project_id)
+            .where(
+                CaseMessageModel.direction.in_(("inbound", "outbound"))
+            )
+            .where(
+                or_(
+                    CaseMessageModel.delivery_status.is_(None),
+                    CaseMessageModel.delivery_status != "failed",
+                )
+            )
+        )
+        if case_id is not None:
+            stmt = stmt.where(CaseMessageModel.case_id == case_id)
+        else:
+            stmt = stmt.where(CaseModel.contact_id == contact_id)
+        if exclude_external_message_id:
+            stmt = stmt.where(
+                or_(
+                    CaseMessageModel.external_message_id.is_(None),
+                    CaseMessageModel.external_message_id
+                    != exclude_external_message_id,
+                )
+            )
+        stmt = (
+            stmt.order_by(
+                CaseMessageModel.created_at.desc(),
+                CaseMessageModel.id.desc(),
+            )
+            .limit(limit)
+            .execution_options(populate_existing=True)
+        )
+        rows = (await self._session.execute(stmt)).scalars().all()
+        return [self._to_message(r) for r in reversed(rows)]
 
     async def update_message(self, message: CaseMessage) -> None:
         """Persist all mutable fields of ``message``.

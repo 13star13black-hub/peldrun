@@ -308,6 +308,9 @@ async def execute_startup(app: FastAPI):
         from omweb.automation.builtins.integrations.case_create import (
             register_case_create_nodes,
         )
+        from omweb.automation.builtins.integrations.conversation_history import (
+            register_conversation_history_nodes,
+        )
 
         register_http_nodes(_node_catalog)
         register_telegram_nodes(_node_catalog)
@@ -328,6 +331,7 @@ async def execute_startup(app: FastAPI):
         register_max_nodes(_node_catalog)
         register_slack_nodes(_node_catalog)
         register_case_create_nodes(_node_catalog)
+        register_conversation_history_nodes(_node_catalog)
         set_runtime_catalog(_node_catalog)
         logger.info("Node catalog initialized: %d node definition(s) registered.", len(_node_catalog))
 
@@ -374,6 +378,20 @@ async def execute_startup(app: FastAPI):
             delivery = SessionBoundOutboxAdapter(session)
             project_context = None
             memory_source = None
+            conversation_history = None
+            try:
+                from omweb.automation.adapters.conversation.sql_conversation_history_adapter import (
+                    SqlConversationHistoryAdapter,
+                )
+                conversation_history = SqlConversationHistoryAdapter(
+                    _automation_db.session_factory
+                )
+            except Exception as _ch_err:
+                logger.warning(
+                    "Could not build ConversationHistoryAdapter for "
+                    "run=%s: %s",
+                    run.id, _ch_err,
+                )
 
             if automation.project_id:
                 from omweb.automation.adapters.project.knowledge_adapter import KnowledgeAdapter
@@ -431,6 +449,7 @@ async def execute_startup(app: FastAPI):
                 notebook_source=notebook_source, agent_runner=_agent_adapter, tool_registry=_tool_registry,
                 permission_set=_permission_set,
                 session_factory=_automation_db.session_factory,
+                conversation_history=conversation_history,
             )
 
         from omweb.automation.adapters.secrets.credential_resolver_adapter import CredentialResolverAdapter
