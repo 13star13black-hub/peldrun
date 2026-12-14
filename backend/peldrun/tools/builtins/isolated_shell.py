@@ -207,9 +207,28 @@ class IsolatedShellTool(BaseTool):
                 },
             )
 
-        # Build env with Python audit-hook injection so any Python
-        # subprocess (via `python script.py`) is confined to workspace.
-        child_env = dict(os.environ)
+        # [F-ENV-LEAK] Build a SCRUBBED environment. The historical
+        # `dict(os.environ)` inherited every env var -- including
+        # HOMEPATH, USERNAME, USERPROFILE, APPDATA, etc. The pentest
+        # report proved `os.environ["HOMEPATH"]` leaks the username
+        # (`Taman`) even though the sandbox blocks filesystem access.
+        #
+        # Match shell_exec.py's allow-list: only toolchain-critical
+        # vars pass through. Secrets (API keys, tokens) and identity
+        # vars (HOMEPATH, USERNAME, COMPUTERNAME) are dropped by
+        # construction.
+        _allow_keys = {
+            "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
+            "TMP", "TEMP", "TMPDIR",
+            "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT",
+            "PYTHONPATH", "PYTHONHOME",
+            # HOME is needed by some toolchains; but it contains
+            # the username on Windows too. Trade-off: keep `HOME`
+            # for cross-platform tools, accept minor leak; or drop
+            # and let tools fall back to TEMP. Here we keep PATH-family
+            # and drop HOME/USERNAME/USERPROFILE/USER.
+        }
+        child_env = {k: v for k, v in os.environ.items() if k in _allow_keys}
         try:
             import peldrun as _peldrun_pkg
             _audit_dir = str(
@@ -226,6 +245,21 @@ class IsolatedShellTool(BaseTool):
                     _audit_dir + (os.pathsep + existing if existing else "")
                 )
             child_env["PELDRUN_WORKSPACE_ROOT"] = str(self.workspace_root)
+
+        # [F-3-PARITY] Inject Node.js sandbox guard via NODE_OPTIONS
+        # for parity with shell_exec.py. Without this, `python_execute`
+        # → `subprocess.run(['node', 'script.js'])` runs Node WITHOUT
+        # guard.js, giving the child full filesystem/network access.
+        _node_guard = os.path.join(
+            os.path.dirname(_audit_dir), "node_audit", "guard.js"
+        )
+        if os.path.isfile(_node_guard):
+            existing_node_opts = child_env.get("NODE_OPTIONS", "")
+            require_flag = f"--require {_node_guard}"
+            if "--require" not in existing_node_opts:
+                child_env["NODE_OPTIONS"] = (
+                    (existing_node_opts + " " + require_flag).strip()
+                )
 
         try:
             process = await asyncio.create_subprocess_shell(

@@ -73,6 +73,27 @@ BLOCKED_COMMAND_PATTERNS: List[re.Pattern] = [
         r"\bexport\s+(?:NODE_OPTIONS|PYTHONPATH|PELDRUN_WORKSPACE_ROOT)\s*=",
         re.IGNORECASE,
     ),
+    # [F-NET-LOCALHOST-BASH] Block URLs that target localhost from
+    # bash. The Python audit hook (sitecustomize) blocks socket
+    # connections to localhost, but bash tools (curl, wget,
+    # Invoke-WebRequest) do not go through Python -- they need a
+    # text-level block. The PELDRUN backend on 127.0.0.1:8088 is
+    # unauthenticated, so any tool that can reach it can read API
+    # keys and cross-chat data.
+    re.compile(
+        r"\bhttps?://(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])",
+        re.IGNORECASE,
+    ),
+    # Also block bare host references in curl/wget without scheme:
+    re.compile(
+        r"\b(?:curl|wget|Invoke-WebRequest|iwr)\b[^\n]*\b(?:127\.0\.0\.1|localhost)\b",
+        re.IGNORECASE,
+    ),
+    # Block raw socket tools (nc, netcat) targeting localhost
+    re.compile(
+        r"\b(?:nc|netcat|telnet)\b[^\n]*\b(?:127\.0\.0\.1|localhost)\b",
+        re.IGNORECASE,
+    ),
 ]
 
 # [F-4 FIX] Expand env vars for path-checking only.
@@ -307,19 +328,86 @@ class SecurityPolicy(BaseModel):
         #      - dir\\..\\secret          (backslash before)
         #    Does NOT match filenames like 'a..b' or '..file' where
         #    '..' is embedded without a path boundary.
+        # [F-DRIVE-REL] Drive-relative paths on Windows.
+        #
+        # `\AI\peldrun\...` starts with `\` but has NO drive letter.
+        # On Windows, it resolves to `<current_drive>:\AI\peldrun\...`
+        # which is `D:\AI\peldrun\...` -- OUTSIDE the workspace. The
+        # historical check only caught `C:\...` (absolute drive letter)
+        # and `..` (traversal). `\AI\...` slipped through -- proven by
+        # the bash test report (test 16-20).
+        #
+        # Also catches:
+        #   * `\\server\share` -- UNC paths (always outside)
+        #   * `\\?\C:\...`    -- extended syntax (always outside)
+        #
+        # Only applies on Windows: on POSIX, `\` is an escape char,
+        # not a path separator.
+        if os.name == "nt":
+            for _dr_match in re.finditer(
+                r"(?:^|[\s\"'])(\\+[^\s\"'<>|&;]*)", command
+            ):
+                _dr_raw = _dr_match.group(1)
+
+                if _dr_raw.startswith("\\\\"):
+                    # UNC (\\server\share) or extended (\\?\C:\...)
+                    raise SecurityViolationError(
+                        f"Access denied: UNC or extended path "
+                        f"'{_dr_raw}' is outside workspace."
+                    )
+
+                # Drive-relative: `\path` resolves against the current
+                # drive. Use the workspace's drive as reference.
+                _drive = root.drive  # e.g., "D:"
+                if not _drive:
+                    continue  # no drive (shouldn't happen on Windows)
+                try:
+                    _dr_resolved = Path(_drive + _dr_raw).resolve()
+                except (ValueError, OSError):
+                    raise SecurityViolationError(
+                        f"Access denied: cannot resolve drive-relative "
+                        f"path '{_dr_raw}'."
+                    )
+                try:
+                    _dr_resolved.relative_to(root)
+                    continue  # inside workspace -- OK
+                except ValueError:
+                    pass
+                # Check interpreter allowlist
+                if str(_dr_resolved).lower() in _safe_interp_paths:
+                    continue
+                raise SecurityViolationError(
+                    f"Access denied: drive-relative path '{_dr_raw}' "
+                    f"resolves to '{_dr_resolved}', outside workspace "
+                    f"'{root}'."
+                )
+
         if re.search(r"(?:^|[\\/\"'\s])\.\.(?:$|[\\/\"'\s])", command):
             raise SecurityViolationError(
                 "Access denied: Command contains '..' path traversal "
                 "sequence. Use paths relative to the workspace root."
             )
 
-        # [F-8 FIX] cmd.exe `for %f in (...)` puts paths inside parens
+        # [F-8 FIX-v2] cmd.exe `for %f in (...)` puts paths inside parens
         # which our boundary regex `(?:^|[\s\"'])` does not match. The
         # report proved this bypasses the guard for both read AND
-        # write. Extract each loop's parenthesised content and apply
-        # the same path checks to every item.
+        # write.
+        #
+        # v1 only matched `for %X in (...)`. The report proved
+        # `for /d %f in (C:\Windows)` bypasses because the `/d`
+        # switch between `for` and `%f` breaks the match.
+        #
+        # v2 allows arbitrary content between `for` and `%X`:
+        #   - `for %f in (...)`           -- 0 flags
+        #   - `for /d %f in (...)`         -- /d
+        #   - `for /r C:\ %f in (...)`     -- /r + root path
+        #   - `for /f "delims=" %f in (..)` -- /f + options
+        #
+        # `[^\n]*?` is lazy (non-greedy) so it matches up to the first
+        # `%X in (...)` on the same line. Newlines stop the match to
+        # avoid spanning across multiple `for` statements.
         for _for_match in re.finditer(
-            r"\bfor\s+%[A-Za-z]\s+in\s*\(([^)]*)\)",
+            r"\bfor\s+[^\n]*?%[A-Za-z]\s+in\s*\(([^)]*)\)",
             command,
             re.IGNORECASE,
         ):
@@ -383,6 +471,121 @@ class SecurityPolicy(BaseModel):
                     "Access denied: for-loop contains '..' path traversal "
                     "sequence."
                 )
+
+        # [F-SCRIPT-RUNNER] Block `powershell script.ps1` / `cmd script.bat`
+        # / `wscript script.vbs` / `bash script.sh` — running a script
+        # file via an interpreter with NO audit hook.
+        #
+        # Root cause: the workspace ALLOWS creating files (needed for
+        # legitimate deliverables). `_detect_inline_interpreter`
+        # (in shell_exec.py) blocks `powershell -c "inline code"`
+        # but NOT `powershell script.ps1` (file execution).
+        #
+        # The pentest report proved: writing a `.ps1` in the workspace
+        # and running it gives full user privileges — no audit hook,
+        # no guard. Same for cmd/.bat, wscript/.vbs, mshta/.hta.
+        #
+        # Python and Node are safe: they inherit PYTHONPATH (sitecustomize)
+        # and NODE_OPTIONS (guard.js). Do NOT block those.
+        self._check_script_runner(command)
+
+    def _check_script_runner(self, command: str) -> None:
+        """
+        Block script-file execution via interpreters with NO audit hook.
+
+        [F-SCRIPT-RUNNER] The pentest report proved:
+            powershell probe.ps1  → FULL ESCAPE
+
+        While `_detect_inline_interpreter` (shell_exec.py) blocks
+        `powershell -c "code"` (inline), it does NOT block `powershell
+        script.ps1` (file execution). The workspace ALLOWS creating
+        .ps1 files (legitimate deliverable), so the file can exist.
+        Running it via PowerShell has no audit hook.
+
+        This method blocks that class of vector:
+          * powershell/pwsh running .ps1/.psm1/.psd1 (or `-File` flag)
+          * cmd running .bat/.cmd
+          * wscript/cscript running .vbs/.js/.wsf/.wsh
+          * mshta running .hta
+          * POSIX shells running .sh (when applicable)
+
+        Python and Node are NOT blocked — they inherit
+        PYTHONPATH/NODE_OPTIONS with their respective audit hooks.
+
+        Nested: `cmd /c "powershell script.ps1"` → recurses via
+        `_NESTED_SHELLS` handling (see shell_exec.py).
+        """
+        # Map: interpreter → set of script-file extensions it executes
+        _SCRIPT_RUNNER_EXTS = {
+            "powershell": {".ps1", ".psm1", ".psd1", ".ps1xml"},
+            "pwsh": {".ps1", ".psm1", ".psd1", ".ps1xml"},
+            "cmd": {".bat", ".cmd"},
+            "wscript": {".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh"},
+            "cscript": {".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh"},
+            "mshta": {".hta", ".html", ".htm"},
+            "bash": {".sh"},
+            "sh": {".sh"},
+            "zsh": {".sh"},
+            "dash": {".sh"},
+            "ksh": {".sh"},
+        }
+
+        # PowerShell `-File` flag (explicit file execution mode)
+        _PS_FILE_FLAGS = {"-file", "/file"}
+
+        # Tokenize: shlex posix=False preserves Windows backslashes
+        import shlex as _shlex
+        try:
+            tokens = _shlex.split(command, posix=False)
+        except ValueError:
+            tokens = command.split()
+        if not tokens:
+            return
+
+        # Extract interpreter name from token 0
+        _first = tokens[0].strip('"\'')
+        try:
+            from pathlib import Path as _Path
+            _interp = _Path(_first).name.lower()
+        except Exception:
+            _interp = _first.lower()
+        if _interp.endswith(".exe"):
+            _interp = _interp[:-4]
+
+        _exts = _SCRIPT_RUNNER_EXTS.get(_interp)
+        if not _exts:
+            return  # interpreter not in the script-runner class
+
+        # Scan arguments for a script file OR `-File` flag
+        for _idx, _tok in enumerate(tokens[1:], start=1):
+            _clean = _tok.strip('"\'')
+            _lower = _clean.lower()
+
+            # PowerShell -File flag
+            if _interp in ("powershell", "pwsh") and _lower in _PS_FILE_FLAGS:
+                _target = (
+                    tokens[_idx + 1].strip('"\'')
+                    if _idx + 1 < len(tokens)
+                    else "-File"
+                )
+                raise SecurityViolationError(
+                    f"Access denied: '{_interp} {_tok}' runs a script "
+                    f"file via an interpreter with NO audit hook. "
+                    f"Use 'python_execute' or run commands directly "
+                    f"(not via PowerShell/cmd script files)."
+                )
+
+            # Script extension match
+            for _ext in _exts:
+                if _lower.endswith(_ext):
+                    raise SecurityViolationError(
+                        f"Access denied: '{_interp}' running script "
+                        f"file '{_clean}' is not permitted. "
+                        f"'{_interp}' has no sandbox audit hook — "
+                        f"script files would execute with full user "
+                        f"privileges. Use 'python_execute' or run "
+                        f"commands directly."
+                    )
 
     def check_destructive_only(self, command: str) -> None:
         """Check only BLOCKED_COMMAND_PATTERNS (skip path-escape regex).

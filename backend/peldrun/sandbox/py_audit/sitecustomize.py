@@ -29,6 +29,7 @@ import shlex
 import os
 import re
 import sys
+from pathlib import Path
 
 _WORKSPACE = os.environ.get("PELDRUN_WORKSPACE_ROOT")
 if _WORKSPACE:
@@ -142,14 +143,28 @@ if _WORKSPACE:
         _IN_HOOK = True
         try:
             # Block ctypes -- it can unhook this very audit hook.
-            # [N-4 FIX] Also block _winapi (provides CreateProcess,
-            # CreateJunction, CreateFile -- same capability as ctypes)
-            # and winreg (registry access).
+            # [N-4 FIX] Also block _winapi and winreg.
+            #
+            # [F-9 FIX-v3] Allow re-import of ALREADY-CACHED modules
+            # (they were loaded during setup with _IN_HOOK=True, and
+            # their dangerous functions are patched in place).
+            # `import _winapi` inside subprocess.py (or anywhere) then
+            # returns the cached patched module.
+            #
+            # Fresh loads (module NOT in sys.modules) are still
+            # blocked -- that is the primary gate.
+            #
+            # subprocess.py needs `import _winapi` to work; blocking
+            # it entirely would break subprocess altogether.
             if event == "import" and args and args[0] in (
                 "ctypes", "_ctypes", "_winapi", "winreg",
             ):
+                if args[0] in sys.modules:
+                    # Cached & patched -- allow the re-import.
+                    return
                 raise PermissionError(
-                    f"Python sandbox: {args[0]!r} import blocked"
+                    f"Python sandbox: {args[0]!r} import blocked "
+                    f"(fresh load not permitted)"
                 )
 
             # [N-1 FIX] Block direct process-spawn APIs that bypass
@@ -298,6 +313,57 @@ if _WORKSPACE:
                                 f"escapes workspace: {tok_expanded!r}"
                             )
 
+                    # [F-SCRIPT-RUNNER-SUBPROC] After the token escape
+                    # checks pass, verify the subprocess isn't launching
+                    # a script-runner interpreter with a script file.
+                    #
+                    # `subprocess.run(['powershell', 'script.ps1'])` and
+                    # `subprocess.run(['powershell', '-c', 'code'])` from
+                    # Python bypass shell_exec's checks entirely — they
+                    # go through sitecustomize's subprocess.Popen
+                    # handler, which historically only looked at token
+                    # escapes, not interpreter-class + args.
+                    _script_runner_exts = {
+                        "powershell": (".ps1", ".psm1", ".psd1", ".ps1xml"),
+                        "pwsh": (".ps1", ".psm1", ".psd1", ".ps1xml"),
+                        "cmd": (".bat", ".cmd"),
+                        "wscript": (".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh"),
+                        "cscript": (".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh"),
+                        "mshta": (".hta", ".html", ".htm"),
+                        "bash": (".sh",),
+                        "sh": (".sh",),
+                        "zsh": (".sh",),
+                    }
+                    _interp_name = ""
+                    try:
+                        _interp_name = Path(
+                            str(tokens[0]).strip('"\'')
+                        ).name.lower()
+                    except Exception:
+                        _interp_name = str(tokens[0]).strip('"\'').lower()
+                    if _interp_name.endswith(".exe"):
+                        _interp_name = _interp_name[:-4]
+
+                    _exts_tuple = _script_runner_exts.get(_interp_name)
+                    if _exts_tuple:
+                        for _tok in tokens[1:]:
+                            _tok_clean = str(_tok).strip('"\'').lower()
+                            # PowerShell -File flag
+                            if _interp_name in ("powershell", "pwsh") and _tok_clean in ("-file", "/file"):
+                                raise PermissionError(
+                                    f"Python sandbox: subprocess runs "
+                                    f"'{_interp_name} -File' — "
+                                    f"no audit hook in child."
+                                )
+                            for _ext in _exts_tuple:
+                                if _tok_clean.endswith(_ext):
+                                    raise PermissionError(
+                                        f"Python sandbox: subprocess "
+                                        f"runs script '{_tok_clean}' "
+                                        f"via '{_interp_name}' — no "
+                                        f"audit hook in child."
+                                    )
+
             # Filesystem access.
             if event in (
                 "open", "os.stat", "os.lstat", "os.scandir", "os.listdir",
@@ -363,60 +429,143 @@ if _WORKSPACE:
 
     sys.addaudithook(_audit)
 
-    # [F-9 FIX] _winapi and winreg are preloaded by CPython at
-    # interpreter startup (subprocess imports _winapi; various stdlib
-    # modules import winreg). The `import` audit event only fires when
-    # a module is NOT already in sys.modules, so the import guard in
-    # _audit was a no-op for these two. Three-part fix:
-    #   1. Patch dangerous _winapi functions IN PLACE (blocks any
-    #      existing reference, e.g. subprocess._winapi.CreateProcess).
-    #   2. Clear subprocess's cached _winapi reference.
-    #   3. Pop both from sys.modules so future `import _winapi` /
-    #      `import winreg` re-trigger the import event (blocked by
-    #      _audit) OR, if something caches a fresh reference, it gets
-    #      the patched version.
+    # [F-9 FIX-v3] Comprehensive fix after the round-2 report
+    # revealed two critical issues with v2:
+    #
+    #   (a) In a FRESH interpreter, v2's `import _winapi` fired the
+    #       `import` audit event which _audit BLOCKED -- so the
+    #       patching block never ran. `importlib.import_module`
+    #       then bypassed the hook entirely and loaded an UNPATCHED
+    #       _winapi. Verified by the report.
+    #
+    #   (b) v2 also added `subprocess._winapi = None` (in an earlier
+    #       iteration) which broke subprocess entirely with
+    #       `AttributeError: NoneType has no attribute GetStdHandle`.
+    #       v3 does NOT null out any module attributes.
+    #
+    # v3 strategy:
+    #   1. Suppress audit checks during setup (`_IN_HOOK = True`),
+    #      so `import _winapi` / `import winreg` succeed and land in
+    #      sys.modules.
+    #   2. Patch dangerous functions IN PLACE on the module objects.
+    #   3. Re-enable audit checks (`_IN_HOOK = False`).
+    #   4. Allow subsequent `import _winapi` if the module is CACHED
+    #      (returns patched version). Block fresh loads.
+    #   5. Guard importlib.import_module: block if module is NOT in
+    #      sys.modules (would fresh-load unpatched).
+    #
+    # Result:
+    #   * `import _winapi` -> succeeds (cached patched).
+    #   * `_winapi.CreateProcess(...)` from user code -> PermissionError
+    #     (frame check catches it).
+    #   * `subprocess.run([sys.executable, ...])` -> works
+    #     (subprocess.py caller passes the frame check).
+    #   * `subprocess.run(['cat', '../...'])` -> blocked by audit's
+    #     `subprocess.Popen` handler (before CreateProcess runs).
+    #   * `importlib.import_module("_winapi")` after `del sys.modules`
+    #     -> blocked by the importlib guard.
+    #
+    # The frame-based guard on CreateProcess is still used because
+    # subprocess legitimately calls it (from subprocess.py) while
+    # user code must not.
+    _IN_HOOK = True  # suppress audit checks during setup
     try:
-        # Step 1: patch _winapi functions in place
-        _winapi_mod = sys.modules.get("_winapi")
-        if _winapi_mod is not None:
-            def _winapi_blocked(*args, **kwargs):
-                raise PermissionError(
-                    "Python sandbox: _winapi function is blocked"
-                )
+        # ---- Patch _winapi ----
+        try:
+            import _winapi as _wa_v3
+            if hasattr(_wa_v3, "CreateProcess") and not getattr(
+                _wa_v3.CreateProcess, "_peldrun_guarded", False
+            ):
+                _orig_CreateProcess_v3 = _wa_v3.CreateProcess
 
-            _dangerous_winapi_fns = (
-                "CreateProcess", "CreateProcessAsUser",
+                def _guarded_CreateProcess_v3(*args, **kwargs):
+                    try:
+                        _frame = sys._getframe(1)
+                        for _ in range(15):
+                            if _frame is None:
+                                break
+                            _fname = _frame.f_code.co_filename or ""
+                            if _fname.endswith("subprocess.py"):
+                                return _orig_CreateProcess_v3(*args, **kwargs)
+                            _frame = _frame.f_back
+                    except Exception:
+                        pass
+                    raise PermissionError(
+                        "Python sandbox: direct _winapi.CreateProcess is "
+                        "blocked. Use subprocess.run() instead."
+                    )
+
+                _guarded_CreateProcess_v3._peldrun_guarded = True
+                _wa_v3.CreateProcess = _guarded_CreateProcess_v3
+
+            # Patch other dangerous _winapi functions (blocked for
+            # ALL callers including subprocess -- these are NOT used
+            # by the audit path).
+            for _fn_name in (
                 "CreateJunction", "CreateFile", "CreateFileMapping",
-                "DuplicateHandle", "CreateNamedPipe", "CreatePipe",
-                "OpenProcess", "OpenThread",
-                "SetNamedPipeHandleState",
-                "WaitForSingleObject", "WaitForMultipleObjects",
+                "DuplicateHandle", "CreateNamedPipe", "OpenProcess",
+                "CreatePipe", "WaitForSingleObject", "WaitForMultipleObjects",
                 "CreateFileTransacted",
-            )
-            for _fn in _dangerous_winapi_fns:
-                if hasattr(_winapi_mod, _fn):
-                    setattr(_winapi_mod, _fn, _winapi_blocked)
-
-        # Step 2: clear subprocess's and os's cached _winapi refs
-        try:
-            import subprocess as _sp_9
-            if getattr(_sp_9, "_winapi", None) is not None:
-                _sp_9._winapi = None
-        except Exception:
-            pass
-        try:
-            import os as _os_9
-            if getattr(_os_9, "_winapi", None) is not None:
-                _os_9._winapi = None
-        except Exception:
+            ):
+                if hasattr(_wa_v3, _fn_name):
+                    def _make_winapi_blocked(name):
+                        def _blocked(*a, **k):
+                            raise PermissionError(
+                                f"Python sandbox: _winapi.{name} is blocked"
+                            )
+                        return _blocked
+                    setattr(_wa_v3, _fn_name, _make_winapi_blocked(_fn_name))
+        except ImportError:
             pass
 
-        # Step 3: pop from sys.modules so future imports hit _audit
-        sys.modules.pop("_winapi", None)
-        sys.modules.pop("winreg", None)
+        # ---- Patch winreg ----
+        try:
+            import winreg as _wr_v3
+            for _fn_name in (
+                "OpenKey", "OpenKeyEx", "CreateKey", "CreateKeyEx",
+                "DeleteKey", "DeleteKeyEx", "DeleteValue", "DeleteValueEx",
+                "SetValue", "SetValueEx", "QueryValue", "QueryValueEx",
+                "EnumKey", "EnumValue", "ConnectRegistry",
+                "SaveKey", "LoadKey", "ReplaceKey", "OpenCurrentUser",
+            ):
+                if hasattr(_wr_v3, _fn_name):
+                    def _make_winreg_blocked(name):
+                        def _blocked(*a, **k):
+                            raise PermissionError(
+                                f"Python sandbox: winreg.{name} is blocked"
+                            )
+                        return _blocked
+                    setattr(_wr_v3, _fn_name, _make_winreg_blocked(_fn_name))
+        except ImportError:
+            pass
+    finally:
+        _IN_HOOK = False
+
+    # ---- Guard importlib.import_module ----
+    # The `import` audit event fires ONLY for `import` statements and
+    # __import__. `importlib.import_module` bypasses it. Guard it:
+    # block if the target module is NOT cached in sys.modules -- a
+    # fresh load would create an UNPATCHED module instance and defeat
+    # every patch above.
+    try:
+        import importlib as _il_v3
+        if not getattr(_il_v3.import_module, "_peldrun_guarded", False):
+            _orig_import_module_v3 = _il_v3.import_module
+
+            def _guarded_import_module_v3(name, package=None):
+                if isinstance(name, str):
+                    _top = name.split(".")[0]
+                    if _top in ("_winapi", "winreg", "ctypes", "_ctypes"):
+                        if _top not in sys.modules:
+                            raise PermissionError(
+                                f"Python sandbox: importlib.import_module "
+                                f"for '{name}' is blocked (module not cached)"
+                            )
+                return _orig_import_module_v3(name, package)
+
+            _guarded_import_module_v3._peldrun_guarded = True
+            _il_v3.import_module = _guarded_import_module_v3
     except Exception:
-        # Best-effort. If any step fails, the audit hook still guards
-        # new imports.
         pass
 
     # [F-7 FIX] CPython 3.12 has no `os.stat` audit event, so the
@@ -459,6 +608,39 @@ if _WORKSPACE:
     os.stat = _safe_stat_impl(_orig_stat)
     os.lstat = _safe_stat_impl(_orig_lstat)
 
+    # [F-EXISTS FIX] os.path.exists/isdir/isfile use a captured reference
+    # to os.stat (in genericpath.py, loaded at startup) -- the os.stat
+    # patch above does NOT affect them. They leak existence of any file
+    # on the disk (True/False). Block by returning False for paths
+    # outside workspace + read-allowed areas.
+    try:
+        _orig_exists = os.path.exists
+        _orig_isdir = os.path.isdir
+        _orig_isfile = os.path.isfile
+
+        def _guarded_path_check(orig_fn, path):
+            try:
+                if hasattr(path, "__fspath__"):
+                    path = os.fspath(path)
+                if isinstance(path, (str, bytes)):
+                    _rp = os.path.realpath(str(path))
+                    if not (
+                        _in_workspace(_rp) or _in_read_allowed(_rp)
+                    ):
+                        return False
+            except Exception:
+                pass
+            try:
+                return orig_fn(path)
+            except Exception:
+                return False
+
+        os.path.exists = lambda p: _guarded_path_check(_orig_exists, p)
+        os.path.isdir = lambda p: _guarded_path_check(_orig_isdir, p)
+        os.path.isfile = lambda p: _guarded_path_check(_orig_isfile, p)
+    except Exception:
+        pass
+
     # [F-7 FIX-NT] On Windows, os.stat delegates to the raw CPython
     # `nt` module. Patching `os.stat` alone leaves `nt.stat` accessible
     # via `import nt; nt.stat(...)` -- the report proved this bypass.
@@ -471,4 +653,98 @@ if _WORKSPACE:
             _nt_mod.lstat = _safe_stat_impl(_orig_lstat)
     except ImportError:
         # Non-Windows platform -- `nt` module doesn't exist.
+        pass
+
+    # [F-NET-LOCALHOST] Block socket connections to localhost.
+    #
+    # The PELDRUN backend listens on 127.0.0.1:8088 without auth.
+    # /api/config/vault returns API keys plaintext, /api/chats exposes
+    # all sessions, /api/memory exposes user data. The sandbox
+    # CONFINED filesystem access but did NOT confine network access --
+    # the agent used `socket`/`urllib` from Python to reach the
+    # backend and read everything.
+    #
+    # This is a classic confused-deputy attack: the agent runs as a
+    # subprocess of the backend and inherits its network namespace.
+    # Blocking localhost here closes the vector.
+    #
+    # External connections remain allowed (agent needs them for
+    # web_search, http_fetch, and other tools). Only localhost /
+    # 127.0.0.1 / ::1 / 0.0.0.0 are blocked.
+    #
+    # Trade-off: if the operator runs a legitimate local service
+    # (e.g. local LLM on 127.0.0.1:1234), the agent can't reach it
+    # from inside the sandbox. In that case, the operator must
+    # disable the sandbox (`use_sandbox=false`) or configure their
+    # service on a non-localhost address.
+    try:
+        import socket as _sock_mod
+
+        def _is_loopback_address(addr):
+            """True if addr targets localhost (any IPv4/IPv6 form)."""
+            if not isinstance(addr, tuple) or not addr:
+                return False
+            _host = addr[0]
+            if isinstance(_host, str):
+                _h = _host.strip().lower()
+                if _h in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+                    return True
+                # IPv4 127.0.0.0/8 range
+                if _h.startswith("127."):
+                    return True
+            elif isinstance(_host, bytes):
+                if _host in (b"127.0.0.1", b"::1", b"localhost", b"0.0.0.0"):
+                    return True
+            return False
+
+        if not getattr(_sock_mod.socket.connect, "_peldrun_guarded", False):
+            _orig_socket_connect = _sock_mod.socket.connect
+
+            def _guarded_socket_connect(self, address):
+                if _is_loopback_address(address):
+                    raise PermissionError(
+                        f"Python sandbox: localhost network access "
+                        f"is blocked ({address}). Use the backend API "
+                        f"outside the sandbox."
+                    )
+                return _orig_socket_connect(self, address)
+
+            _guarded_socket_connect._peldrun_guarded = True
+            _sock_mod.socket.connect = _guarded_socket_connect
+
+        if not getattr(_sock_mod.socket.connect_ex, "_peldrun_guarded", False):
+            _orig_socket_connect_ex = _sock_mod.socket.connect_ex
+
+            def _guarded_socket_connect_ex(self, address):
+                if _is_loopback_address(address):
+                    raise PermissionError(
+                        f"Python sandbox: localhost network access "
+                        f"is blocked ({address})."
+                    )
+                return _orig_socket_connect_ex(self, address)
+
+            _guarded_socket_connect_ex._peldrun_guarded = True
+            _sock_mod.socket.connect_ex = _guarded_socket_connect_ex
+
+        # Also block `socket.getaddrinfo` for localhost hostnames --
+        # DNS resolution of "localhost" returns 127.0.0.1, and some
+        # code paths use `create_connection` which goes through
+        # getaddrinfo first. The connect guards above will still
+        # catch it, but blocking at resolution is cheaper.
+        if not getattr(_sock_mod.getaddrinfo, "_peldrun_guarded", False):
+            _orig_getaddrinfo = _sock_mod.getaddrinfo
+
+            def _guarded_getaddrinfo(host, *args, **kwargs):
+                if isinstance(host, str):
+                    _h = host.strip().lower()
+                    if _h in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+                        raise PermissionError(
+                            f"Python sandbox: localhost DNS resolution "
+                            f"is blocked ({host})."
+                        )
+                return _orig_getaddrinfo(host, *args, **kwargs)
+
+            _guarded_getaddrinfo._peldrun_guarded = True
+            _sock_mod.getaddrinfo = _guarded_getaddrinfo
+    except Exception:
         pass

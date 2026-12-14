@@ -278,21 +278,29 @@ async def get_detailed_system_info() -> Dict[str, Any]:
         },
         "software": {
             "python": platform.python_version(),
-            "python_executable": sys.executable,
+            # [F-FINGERPRINT] Basename only -- full path reveals the
+            # Python install directory (`C:\Program Files\Python312\`)
+            # which is extra fingerprinting surface. Not a username
+            # leak, but unnecessary.
+            "python_executable_name": Path(sys.executable).name,
             "active_engine": active_engine,
         },
         "repositories": {
             "peldrun": {
                 "engine": active_engine,
                 "embedded": True,
-                "path": str(core_path),
+                # [F-FINGERPRINT] Path redacted. The frontend's Settings
+                # > System tab does not display these paths (it shows
+                # version + commit only). Removing them shrinks the
+                # attack surface without breaking UI.
+                "path_available": True,
                 "commit": core_commit,
                 "target_commit": core_commit,
                 "version": core_version,
                 "is_aligned": True,
             },
             "peldrun_web": {
-                "path": str(BACKEND_DIR.parent),
+                "path_available": True,
                 "commit": web_commit,
                 "version": "2.0.0",
             },

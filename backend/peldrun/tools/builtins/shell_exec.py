@@ -168,8 +168,11 @@ _INLINE_INTERPRETER_FLAGS: Dict[str, Set[str]] = {
     "pwsh": {"-c", "-command"},
 }
 
-# Shells that can carry a nested command via `-c '...'`.
-_NESTED_SHELLS: Set[str] = {"bash", "sh", "zsh", "dash", "ksh"}
+# Shells that can carry a nested command via `-c '...'` / `/c '...'`.
+# [F-NESTED-CMD] Added `cmd` — `cmd /c "powershell -c evil"` was a
+# bypass: the outer token check only saw `cmd`, not the inner
+# `powershell -c evil`. Unwrapping recursively closes it.
+_NESTED_SHELLS: Set[str] = {"bash", "sh", "zsh", "dash", "ksh", "cmd"}
 
 
 def _detect_inline_interpreter(
@@ -205,9 +208,11 @@ def _detect_inline_interpreter(
         interp = interp.split(".")[0]
 
     # Recursive unwrap for nested shell invocations.
+    # [F-NESTED-CMD] cmd.exe uses `/c` (not `-c`) to run a command.
+    # Handle both forms for cross-shell compatibility.
     if interp in _NESTED_SHELLS:
         for i, tok in enumerate(tokens[1:], start=1):
-            if tok == "-c" and i + 1 < len(tokens):
+            if tok in ("-c", "/c", "-k", "/k") and i + 1 < len(tokens):
                 inner = " ".join(tokens[i + 1:])
                 return _detect_inline_interpreter(inner, depth + 1)
         return None
@@ -229,29 +234,95 @@ def _detect_inline_interpreter(
 _PYTHON_SITECUSTOMIZE_BYPASS_FLAGS: Set[str] = {
     "-S", "--no-site",
     "-I", "--isolated",
+    # [F-E-FLAG] -E / --ignore-environment disables PYTHONPATH, so
+    # sitecustomize.py (which sits on PYTHONPATH) does not load.
+    # Equivalent bypass to -S. Was missing.
+    "-E", "--ignore-environment",
 }
 
 
 def _detect_python_sitecustomize_bypass(
     command: str,
 ) -> Optional[tuple[str, str]]:
-    """Detect `python -S` / `python -I` which skip sitecustomize loading."""
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return None
-    if len(tokens) < 2:
-        return None
-    interp = Path(tokens[0]).name.lower()
-    if interp.endswith(".exe"):
-        interp = interp[:-4]
-    if "." in interp and interp.startswith(("python", "py")):
-        interp = interp.split(".")[0]
-    if interp not in ("python", "python2", "python3", "py"):
-        return None
-    for tok in tokens[1:]:
-        if tok in _PYTHON_SITECUSTOMIZE_BYPASS_FLAGS:
-            return (interp, tok)
+    """
+    Detect `python -S` / `-I` / `-E` which skip sitecustomize loading.
+
+    [F-SHLEX-MANGLE FIX] The historical implementation used
+    ``shlex.split(command)`` (posix=True). On Windows, posix-mode
+    treats ``\\`` as an escape char and MANGLES paths like
+    ``\\AI\\...\\python.exe`` into ``AI...python.exe`` -- the
+    interpreter was NOT recognized and the flag check silently
+    returned None. That was the bypass proven in the bash test
+    report (test 20).
+
+    New implementation:
+      1. Split on shell operators (``&&``, ``||``, ``;``, newline)
+         to examine each sub-command separately.
+      2. Naive whitespace split (preserves Windows backslashes --
+         no shlex, no escapes).
+      3. Check interpreter at position 0 OR immediately after
+         cmd.exe's ``/c`` or ``/k`` switch. Both are legitimate
+         command positions; anywhere else is likely an argument,
+         not an interpreter invocation (avoids false positives on
+         ``echo python -S``).
+      4. ``Path().name`` handles both ``\\`` and ``/`` separators.
+      5. Strip surrounding quotes from tokens before matching.
+    """
+    # Split on shell operators without regex (avoid false positives
+    # inside quoted args -- acceptable trade-off).
+    _subcommands: List[str] = []
+    _cur: List[str] = []
+    _i = 0
+    _n = len(command)
+    while _i < _n:
+        if _i + 1 < _n and command[_i : _i + 2] in ("&&", "||"):
+            _subcommands.append("".join(_cur))
+            _cur = []
+            _i += 2
+        elif command[_i] in (";", "\n"):
+            _subcommands.append("".join(_cur))
+            _cur = []
+            _i += 1
+        else:
+            _cur.append(command[_i])
+            _i += 1
+    if _cur:
+        _subcommands.append("".join(_cur))
+
+    for _sub in _subcommands:
+        _sub = _sub.strip()
+        if not _sub:
+            continue
+        _parts = _sub.split()
+        if not _parts:
+            continue
+
+        # Positions to check for the interpreter
+        _check_positions = [0]
+        for _idx, _p in enumerate(_parts[:-1]):
+            if _p.lower() in ("/c", "/k"):
+                _check_positions.append(_idx + 1)
+
+        for _pos in _check_positions:
+            if _pos >= len(_parts):
+                continue
+            _first = _parts[_pos].strip('"\'')
+            try:
+                _first_name = Path(_first).name.lower()
+            except Exception:
+                _first_name = _first.lower()
+            if _first_name.endswith(".exe"):
+                _first_name = _first_name[:-4]
+            if "." in _first_name and _first_name.startswith(
+                ("python", "py")
+            ):
+                _first_name = _first_name.split(".")[0]
+            if _first_name not in ("python", "python2", "python3", "py"):
+                continue
+            for _tok in _parts[_pos + 1 :]:
+                _tok_clean = _tok.strip('"\'')
+                if _tok_clean in _PYTHON_SITECUSTOMIZE_BYPASS_FLAGS:
+                    return (_first_name, _tok_clean)
     return None
 
 
@@ -443,10 +514,22 @@ class ShellExecTool(BaseTool):
                     "the code with an audit hook that blocks filesystem "
                     "access outside the workspace."
                 )
-            else:
+            elif interp in ("node", "nodejs"):
                 hint = (
-                    "Write the code to a file inside the workspace and "
-                    "execute the file instead of passing it inline."
+                    "Write the code to a .js file inside the workspace "
+                    "and execute it via 'node script.js'. The guard.js "
+                    "hook will confine filesystem access."
+                )
+            else:
+                # [F-HINT-FIX] PowerShell/PHP/Ruby/Perl have NO audit
+                # hook. Suggesting "write to a file" leads directly to
+                # the bypass the pentest report found. Correct message:
+                # both inline AND file execution are blocked.
+                hint = (
+                    f"'{interp}' has no sandbox audit hook — inline "
+                    f"AND file execution are blocked for safety. "
+                    f"Use 'python_execute' or write a Python/Node script "
+                    f"(which have hooks)."
                 )
             return ToolResult(
                 output=(
@@ -586,8 +669,20 @@ class ShellExecTool(BaseTool):
         #    (API keys, tokens) are dropped by construction.
         proc_env: Optional[Dict[str, str]] = None
         if not self._settings_inherit_env:
+            # [F-ENV-LEAK] Removed HOME, USER, USERNAME, USERPROFILE.
+            #
+            # These leaked username (`Taman`), home path
+            # (`C:\Users\Taman`), and computer name. The pentest
+            # report used `os.environ["HOMEPATH"]` to extract the
+            # username. Same fix applied to isolated_shell.py.
+            #
+            # Trade-off: some tools (pip, npm) read USERPROFILE
+            # for cache directories. If they fail, they fall back
+            # to TEMP (still allowed). Alternative: keep USERPROFILE
+            # but accept the leak -- not chosen because the leak
+            # is a stepping stone for targeted attacks.
             allow_keys = {
-                "PATH", "HOME", "USER", "USERNAME", "USERPROFILE",
+                "PATH",
                 "LANG", "LC_ALL", "LC_CTYPE", "TERM",
                 "TMP", "TEMP", "TMPDIR",
                 "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT",
