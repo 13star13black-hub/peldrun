@@ -29,7 +29,7 @@ retry_delay = 60
 privacy_mode = false
 
 [sandbox]
-use_sandbox = true
+use_sandbox = false
 image = "python:3.12-slim"
 work_dir = "/workspace"
 memory_limit = "3g"
