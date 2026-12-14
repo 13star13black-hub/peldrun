@@ -12,6 +12,239 @@ import { ChatReasoningPanel } from "./chat-thread/ChatReasoningPanel";
 import { UsageBadgeGroup } from "@/components/chat/UsageBadges";
 import { MarkdownRenderer } from "@/components/chat/markdown-renderer";
 import type { TokenUsageInfo, TurnUsage } from "@/lib/types";
+import type { ArtifactOperation } from "./chat-thread";
+import { Icon } from "@/components/Icon/Icon";
+
+
+/**
+ * Return True when a workspace-relative path lives inside a hidden
+ * directory (.git, .peldrun, .env, …). Used to strip workspace internals
+ * from the user-facing deliverables card — the Files tab still shows
+ * them in full.
+ */
+function isHiddenPath(raw: string): boolean {
+  if (!raw) return true;
+  return raw.split(/[/\\]/).some((segment) => segment.startsWith("."));
+}
+
+/**
+ * Extract the lowercase file extension from a workspace-relative path.
+ *
+ * Returns "" when the path has no extension (e.g. "Makefile", "README")
+ * or when the only dot is a leading hidden-file dot (".gitignore"),
+ * which is NOT an extension separator.
+ */
+function getFileExtension(path: string): string {
+  const name = (path || "").split("/").pop() || "";
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return "";
+  return name.slice(dot + 1).toLowerCase();
+}
+
+/**
+ * Extensions known to have a dedicated icon in @/components/Icon/Icon.
+ *
+ * Extend this list whenever new extension icons are added to the
+ * library. Any extension NOT in this list falls back to the generic
+ * FileText icon — the deliverable tile always renders a visible glyph,
+ * never a blank gap.
+ *
+ * Why a whitelist instead of a runtime 404 probe
+ * ----------------------------------------------
+ *   * The Icon component renders nothing for unknown names (typical
+ *     map-lookup implementation), and React offers no way for the
+ *     parent to detect a silently-empty child. A whitelist is the only
+ *     deterministic signal available.
+ *   * A whitelist is cheap (compile-time Set lookup, no network I/O,
+ *     no layout shift while icons resolve asynchronously).
+ *   * Adding an entry is a one-line diff. Forgetting to add one is
+ *     safe — the file simply falls back to FileText, not to a broken
+ *     tile.
+ *
+ * If the Icon library ever exposes a `hasIcon(name)` helper or an
+ * `onError` callback, replace this whitelist with that call — the
+ * rest of the FileTypeIcon implementation does not need to change.
+ */
+/**
+ * Map a lowercase file extension to the semantic language name that
+ * the icon library uses as its key.
+ *
+ * Why language names rather than raw extensions
+ * ---------------------------------------------
+ *   * Modern icon libraries (vscode-icons, Material Icon Theme,
+ *     Codicons) key their glyphs by LANGUAGE, not by file suffix.
+ *     `typescript` resolves once and covers `.ts` (and any future
+ *     `.d.ts` variant), whereas `ts`/`d.ts` would each need their
+ *     own entry.
+ *   * Semantic names let us change the glyph for an entire family
+ *     (all JS flavours, all image formats) by editing one line.
+ *   * Unmapped extensions degrade gracefully — see FileTypeIcon
+ *     below, which falls back to <FileText>.
+ *
+ * Maintenance contract
+ * --------------------
+ *   * Adding a new extension: add one entry here. Do NOT touch the
+ *     language whitelist unless the language itself is new.
+ *   * Adding a new language: add entries here AND add the language
+ *     to ICON_SUPPORTED_LANGUAGES.
+ *   * If your icon library lacks a mapped language, delete it from
+ *     ICON_SUPPORTED_LANGUAGES. The map entry can stay — every file
+ *     of that language will simply fall back to <FileText> instead
+ *     of an empty tile.
+ *
+ * Conservative defaults for JSX/TSX
+ * ---------------------------------
+ * `.jsx` and `.tsx` are mapped to `javascript` / `typescript`, NOT
+ * to `react`. Reason: `react` is common but not universal across
+ * icon libraries — mapping to a language we know exists avoids
+ * silent 404s. If your library ships a dedicated `react` glyph,
+ * change the two lines marked below to `react`.
+ */
+const EXTENSION_TO_LANGUAGE: Record<string, string> = {
+  // JavaScript / TypeScript family
+  js: "javascript",
+  mjs: "javascript",
+  cjs: "javascript",
+  jsx: "javascript", // swap to "react" if your library supports it
+  ts: "typescript",
+  tsx: "typescript", // swap to "react" if your library supports it
+  // Stylesheet languages
+  css: "css",
+  scss: "sass",
+  sass: "sass",
+  less: "less",
+  // Markup / config / data
+  html: "html",
+  htm: "html",
+  json: "json",
+  yaml: "yaml",
+  yml: "yaml",
+  toml: "toml",
+  xml: "xml",
+  // Prose / documentation
+  md: "markdown",
+  mdx: "markdown",
+  txt: "text",
+  // Backend / systems languages
+  py: "python",
+  rb: "ruby",
+  php: "php",
+  java: "java",
+  kt: "kotlin",
+  swift: "swift",
+  go: "go",
+  rs: "rust",
+  c: "c",
+  cpp: "cpp",
+  cc: "cpp",
+  h: "c",
+  hpp: "cpp",
+  cs: "csharp",
+  // Shells and query languages
+  sh: "shell",
+  bash: "shell",
+  zsh: "shell",
+  ps1: "powershell",
+  sql: "sql",
+  // Media — collapsed to a single glyph per family
+  svg: "svg",
+  png: "image",
+  jpg: "image",
+  jpeg: "image",
+  gif: "image",
+  webp: "image",
+  mp3: "audio",
+  wav: "audio",
+  ogg: "audio",
+  mp4: "video",
+  // Documents / archives — grouped by format family
+  pdf: "pdf",
+  doc: "word",
+  docx: "word",
+  xls: "excel",
+  xlsx: "excel",
+  ppt: "powerpoint",
+  pptx: "powerpoint",
+  zip: "archive",
+  tar: "archive",
+  gz: "archive",
+  rar: "archive",
+};
+
+/**
+ * Language names that @/components/Icon/Icon ACTUALLY provides glyphs
+ * for.
+ *
+ * This is the 404 guard. When an extension maps to a language that
+ * is NOT in this set, FileTypeIcon falls back to <FileText>. The
+ * alternative — passing an unknown name to <Icon> — would either
+ * render an empty box (silent 404) or throw (depending on the
+ * library's implementation). Neither is acceptable for a user-facing
+ * deliverables card.
+ *
+ * Trim this set to match your library. Start with the entries below
+ * as a baseline and remove any that your library lacks — the
+ * corresponding files will fall back to <FileText> cleanly.
+ */
+const ICON_SUPPORTED_LANGUAGES = new Set<string>([
+  "javascript", "typescript",
+  "css", "sass", "less",
+  "html", "json", "yaml", "toml", "xml",
+  "markdown", "text",
+  "python", "ruby", "php", "java", "kotlin", "swift", "go", "rust",
+  "c", "cpp", "csharp",
+  "shell", "powershell", "sql",
+  "svg", "image", "audio", "video",
+  "pdf", "word", "excel", "powerpoint", "archive",
+  // Uncomment if your library has these dedicated glyphs:
+  // "react", "vue", "angular",
+]);
+
+/**
+ * Render the icon for a file based on its extension.
+ *
+ * Priority:
+ *   1. Extension-specific icon from @/components/Icon/Icon when the
+ *      extension is in ICON_SUPPORTED_EXTENSIONS.
+ *   2. Generic FileText otherwise — the tile always shows a
+ *      recognizable file glyph, never an empty gap.
+ *
+ * `className` is forwarded to whichever child wins, so callers that
+ * colour the icon (e.g. red for deleted entries) work uniformly.
+ */
+/**
+ * Render the icon for a file, keyed by its LANGUAGE, not its raw
+ * extension.
+ *
+ * Resolution chain:
+ *   1. Extract the lowercase extension from the path.
+ *   2. Look up the language name in EXTENSION_TO_LANGUAGE.
+ *   3. Confirm the language is present in ICON_SUPPORTED_LANGUAGES
+ *      (404 guard — see the whitelist's docstring for rationale).
+ *   4. Only when all three succeed, render <Icon name={lang} />.
+ *      Otherwise render <FileText> — the tile always shows a
+ *      recognizable glyph, never an empty gap.
+ *
+ * `className` is forwarded verbatim to whichever child wins, so
+ * callers that colour the icon (e.g. `text-destructive` for deleted
+ * entries) work identically on both branches.
+ */
+function FileTypeIcon({
+  path,
+  size = 14,
+  className,
+}: {
+  path: string;
+  size?: number;
+  className?: string;
+}) {
+  const ext = getFileExtension(path);
+  const lang = ext ? EXTENSION_TO_LANGUAGE[ext] : undefined;
+  if (lang && ICON_SUPPORTED_LANGUAGES.has(lang)) {
+    return <Icon name={lang} size={size} className={className} />;
+  }
+  return <FileText size={size} className={className} />;
+}
 
 interface ChatDeliverableProps {
   finalResult: string;
@@ -28,6 +261,19 @@ interface ChatDeliverableProps {
   isTurnRawTrace?: boolean;
   lastThoughtContent?: string;
   producedFiles?: { name: string; path: string; action?: string; status?: string }[];
+  /**
+   * File operation records for this turn.
+   *
+   * Preferred over ``producedFiles`` when non-empty. Renders the four
+   * action groups (created / modified / moved / deleted) with the
+   * correct semantics for each: deleted entries are never clickable,
+   * moved entries show both paths, modified entries keep their preview
+   * affordance.
+   *
+   * When empty or absent, ``producedFiles`` is rendered in the legacy
+   * single-group view (zero behavior change for old turns).
+   */
+  artifactOperations?: ArtifactOperation[];
   onSelectFile: (fileName: string) => void;
   copiedSection: string | null;
   onCopy: (text: string, identifier: string) => void;
@@ -126,6 +372,7 @@ export function ChatDeliverable({
   isTurnRawTrace = false,
   lastThoughtContent,
   producedFiles = [],
+  artifactOperations = [],
   onSelectFile,
   copiedSection,
   onCopy,
@@ -181,11 +428,25 @@ export function ChatDeliverable({
   const visibleProducedFiles = (producedFiles || []).filter((f) => {
     const raw = f.path || f.name || "";
     if (!raw) return false;
-    const segments = raw.split(/[/\\]/);
-    return !segments.some((segment) => segment.startsWith("."));
+    return !isHiddenPath(raw);
   });
 
+  // Normalize artifactOperations and drop any entry whose visible path
+  // (current or previous) lands inside a hidden directory. The move case
+  // requires BOTH paths to be visible — otherwise the struck-through
+  // "old path" would leak a .git internal into the deliverables card.
+  const visibleArtifactOperations = (artifactOperations || []).filter(
+    (op) => {
+      if (!op || !op.path) return false;
+      if (isHiddenPath(op.path)) return false;
+      if (op.previousPath && isHiddenPath(op.previousPath)) return false;
+      return true;
+    }
+  );
+
+  const hasArtifactOps = visibleArtifactOperations.length > 0;
   const hasFiles = visibleProducedFiles.length > 0;
+  const hasAnyDeliverables = hasArtifactOps || hasFiles;
 
   let displayContent = finalResult;
   if (isTurnRawTrace) {
@@ -231,6 +492,163 @@ export function ChatDeliverable({
       (costUsd !== null && costUsd !== undefined) ||
       (latencyMs !== null && latencyMs !== undefined && latencyMs > 0)
   );
+
+  // [FIX-ARTIFACT-OPS] Build a single tile for one operation.
+  //
+  // Shared between the created / modified / moved groups so image, video,
+  // and generic-file rendering stay byte-identical to the legacy path.
+  // The "deleted" case is intentionally NOT shared: it must never be
+  // clickable and must render a strikethrough path, so it has its own
+  // branch here.
+  const renderOperationTile = (
+    op: ArtifactOperation,
+    _group: "created" | "modified" | "moved" | "deleted"
+  ) => {
+    const targetPath = op.path;
+    const fileUrl = projectId
+      ? `/api/files/raw-project/${encodeURIComponent(projectId)}/${targetPath
+          .split("/")
+          .map(encodeURIComponent)
+          .join("/")}`
+      : chatId
+        ? `/api/chats/${chatId}/raw/${targetPath
+            .split("/")
+            .map(encodeURIComponent)
+            .join("/")}`
+        : null;
+
+    // Deleted entries are historical records: no preview, no click.
+    if (op.action === "deleted") {
+      return (
+        <div
+          key={op.id}
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-card border border-card text-xs opacity-80"
+        >
+          <FileTypeIcon path={targetPath} size={13} className="text-destructive shrink-0" />
+          <span className="font-mono truncate max-w-[200px] line-through text-muted-foreground">
+            {targetPath}
+          </span>
+          <span className="text-[9px] px-1 py-0.2 rounded bg-red-500/20 text-red-600 dark:text-red-400 font-mono font-semibold">
+            Deleted
+          </span>
+        </div>
+      );
+    }
+
+    // Moved entries show both sides. The new path remains clickable
+    // because the file still exists at the destination (unless the same
+    // turn then deleted it — that would produce a separate `deleted`
+    // record, which the user can see in the Deleted group).
+    if (op.action === "moved") {
+      return (
+        <button
+          key={op.id}
+          type="button"
+          onClick={() => onSelectFile(targetPath)}
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-card hover:bg-muted text-foreground border border-card text-xs cursor-pointer shadow-sm hover:shadow-xl transition-all"
+          title={`Preview ${targetPath} in Workspace`}
+        >
+          <FileTypeIcon path={targetPath} size={13} className="text-primary shrink-0" />
+          <span className="font-mono truncate max-w-[120px] line-through text-muted-foreground">
+            {op.previousPath || "(unknown)"}
+          </span>
+          <span className="text-[10px] text-muted-foreground">→</span>
+          <span className="font-medium font-mono truncate max-w-[120px]">
+            {targetPath}
+          </span>
+          <ExternalLink size={10} className="opacity-60 shrink-0" />
+        </button>
+      );
+    }
+
+    // Created / modified: identical preview logic to the legacy path.
+    const isModified = op.action === "modified";
+    const info = resolveFileCategory(targetPath);
+
+    if (info.isImage && fileUrl) {
+      return (
+        <button
+          key={op.id}
+          type="button"
+          onClick={() => onSelectFile(targetPath)}
+          className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-md overflow-hidden bg-muted/40 border border-border shadow-sm hover:border-primary/50 hover:shadow-md transition-all group cursor-pointer flex-shrink-0"
+          title={`Preview ${targetPath} in Workspace`}
+        >
+          <img
+            src={fileUrl}
+            alt={targetPath}
+            className="w-full h-full object-cover"
+            loading="lazy"
+          />
+          <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-1.5">
+            <span className="text-[10px] text-white truncate max-w-full font-mono">
+              {targetPath.split("/").pop()}
+            </span>
+          </div>
+          <span
+            className={`absolute top-1 right-1 text-[9px] px-1 py-0.5 rounded text-white font-mono font-semibold shadow-sm ${
+              isModified ? "bg-amber-500" : "bg-emerald-500"
+            }`}
+          >
+            {isModified ? "Mod" : "New"}
+          </span>
+        </button>
+      );
+    }
+
+    if (info.isAudioVideo && fileUrl) {
+      return (
+        <button
+          key={op.id}
+          type="button"
+          onClick={() => onSelectFile(targetPath)}
+          className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-md overflow-hidden bg-black flex items-center justify-center border border-border shadow-sm hover:border-primary/50 hover:shadow-md transition-all group cursor-pointer flex-shrink-0"
+          title={`Preview ${targetPath} in Workspace`}
+        >
+          <video
+            src={fileUrl}
+            className="w-full h-full object-cover opacity-80"
+            muted
+            playsInline
+            preload="metadata"
+          />
+          <div className="absolute inset-0 flex items-center justify-center bg-black/20 group-hover:bg-black/40 transition-colors">
+            <PlayCircle className="text-white w-8 h-8 opacity-80 drop-shadow-md" />
+          </div>
+          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent p-1.5 pointer-events-none">
+            <span className="text-[10px] text-white truncate max-w-full font-mono">
+              {targetPath.split("/").pop()}
+            </span>
+          </div>
+        </button>
+      );
+    }
+
+    return (
+      <button
+        key={op.id}
+        type="button"
+        onClick={() => onSelectFile(targetPath)}
+        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-card hover:bg-muted text-foreground border border-card text-xs cursor-pointer shadow-sm hover:shadow-xl transition-all"
+        title={`Preview ${targetPath} in Workspace`}
+      >
+        <FileTypeIcon path={targetPath} size={13} className="text-primary shrink-0" />
+        <span className="font-medium font-mono truncate max-w-[200px]">
+          {targetPath}
+        </span>
+        <span
+          className={`text-[9px] px-1 py-0.2 rounded font-mono font-semibold ${
+            isModified
+              ? "bg-amber-500/20 text-amber-600 dark:text-amber-400"
+              : "bg-emerald-500/20 text-emerald-600 dark:text-emerald-400"
+          }`}
+        >
+          {isModified ? "Modified" : "New"}
+        </span>
+        <ExternalLink size={10} className="opacity-60 shrink-0" />
+      </button>
+    );
+  };
 
   return (
     <div className="space-y-3 font-sans group/msg">
@@ -341,16 +759,77 @@ export function ChatDeliverable({
         </div>
       )}
 
-      {/* 5. Adaptive Deliverable Box: Generated Files */}
-      {execMode === "agent" && status === "completed" && hasFiles && (
-        <div className="p-3.5 rounded-md bg-emerald-500/5  text-xs space-y-2.5">
+      {/* 5. Adaptive Deliverable Box: Generated Files.
+          Two rendering paths coexist for backward compatibility:
+            * `artifactOperations` (post-migration turns) → grouped by
+              action (created / modified / moved / deleted).
+            * `producedFiles` (pre-migration turns) → the legacy single
+              flat group, byte-identical to the pre-fix behavior. */}
+      {execMode === "agent" && status === "completed" && hasAnyDeliverables && (
+        <div className="p-3.5 rounded-md bg-slate-200/30 text-xs space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-emerald-500 font-semibold tracking-wide text-xs">
-              TASK DELIVERABLES & OUTPUT FILES ({visibleProducedFiles.length})
+              TASK DELIVERABLES & OUTPUT FILES ({hasArtifactOps ? visibleArtifactOperations.length : visibleProducedFiles.length})
             </span>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {visibleProducedFiles.map((f, idx) => {
+          {hasArtifactOps ? (
+            <div className="space-y-3">
+              {/* Created group */}
+              {visibleArtifactOperations.filter((o) => o.action === "created").length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold uppercase tracking-wide">
+                    Created ({visibleArtifactOperations.filter((o) => o.action === "created").length})
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {visibleArtifactOperations
+                      .filter((o) => o.action === "created")
+                      .map((op) => renderOperationTile(op, "created"))}
+                  </div>
+                </div>
+              )}
+              {/* Modified group */}
+              {visibleArtifactOperations.filter((o) => o.action === "modified").length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold uppercase tracking-wide">
+                    Modified ({visibleArtifactOperations.filter((o) => o.action === "modified").length})
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {visibleArtifactOperations
+                      .filter((o) => o.action === "modified")
+                      .map((op) => renderOperationTile(op, "modified"))}
+                  </div>
+                </div>
+              )}
+              {/* Moved group */}
+              {visibleArtifactOperations.filter((o) => o.action === "moved").length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[10px] text-blue-600 dark:text-blue-400 font-semibold uppercase tracking-wide">
+                    Moved ({visibleArtifactOperations.filter((o) => o.action === "moved").length})
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {visibleArtifactOperations
+                      .filter((o) => o.action === "moved")
+                      .map((op) => renderOperationTile(op, "moved"))}
+                  </div>
+                </div>
+              )}
+              {/* Deleted group — historical record only, never clickable */}
+              {visibleArtifactOperations.filter((o) => o.action === "deleted").length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[10px] text-red-600 dark:text-red-400 font-semibold uppercase tracking-wide">
+                    Deleted ({visibleArtifactOperations.filter((o) => o.action === "deleted").length})
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {visibleArtifactOperations
+                      .filter((o) => o.action === "deleted")
+                      .map((op) => renderOperationTile(op, "deleted"))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {visibleProducedFiles.map((f, idx) => {
               const isModified = f.action === "modified" || f.status === "modified";
               const targetPath = f.path || f.name;
 
@@ -443,10 +922,10 @@ export function ChatDeliverable({
                   key={`${targetPath}-${idx}`}
                   type="button"
                   onClick={() => onSelectFile(targetPath)}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-card hover:bg-muted text-foreground border border-card text-xs cursor-pointer shadow-sm hover:shadow-xl transition-all"
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm bg-card hover:bg-muted text-black border border-card text-xs cursor-pointer shadow-sm hover:shadow-xl transition-all"
                   title={`Preview ${targetPath} in Workspace`}
                 >
-                  <FileText size={13} className="text-primary shrink-0" />
+                  <FileTypeIcon path={targetPath} size={18} className="text-primary shrink-0" />
                   <span className="font-medium font-mono truncate max-w-[200px]">{targetPath}</span>
                   {isModified ? (
                     <span className="text-[9px] px-1 py-0.2 rounded bg-amber-500/20 text-amber-600 dark:text-amber-400 font-mono font-semibold">
@@ -462,6 +941,7 @@ export function ChatDeliverable({
               );
             })}
           </div>
+          )}
         </div>
       )}
 

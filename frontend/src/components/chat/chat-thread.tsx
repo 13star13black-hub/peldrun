@@ -5,34 +5,35 @@
  * Backward-compatibility shim for the chat-thread module.
  *
  * The original monolithic implementation has been split into the
- * `./chat-thread/` sub-folder for maintainability. This file re-exports the
- * public surface so existing imports keep working without changes:
+ * `./chat-thread/` sub-folder for maintainability. This file
+ * re-exports the folder's barrel so existing imports keep working
+ * without changes:
  *
  *   import { ChatThread } from "@/components/chat/chat-thread";
  *   import type { ChatTurn, AttachedUserFile } from "@/components/chat/chat-thread";
  *
- * New code should import directly from the folder root:
+ * IMPORTANT — module resolution shadowing
+ * ---------------------------------------
+ * This file is a `.tsx` sibling of the `chat-thread/` folder, and
+ * TypeScript resolves `@/components/chat/chat-thread` to THIS FILE
+ * first (explicit `.tsx` before a folder's `index.ts`). The barrel
+ * at `./chat-thread/index.ts` is therefore only visible to internal
+ * consumers inside the folder.
  *
- *   import { ChatThread } from "@/components/chat/chat-thread";
+ * Because this shim USED to re-export a hand-curated list of names
+ * from `./chat-thread/ChatThread` and `./chat-thread/types`, any
+ * addition to the barrel (e.g. `ArtifactOperation`) was silently
+ * invisible to external consumers — the exact bug this file now
+ * fixes.
  *
- * (The folder and this file share the same module specifier base; the
- * bundler resolves the explicit `.tsx` file first, so this shim remains the
- * entry point until it is removed.)
+ * Switching to `export *` makes the barrel the single source of
+ * truth: whatever the barrel exports, this shim exports. Drift
+ * between the two becomes structurally impossible.
+ *
+ * The default export is handled separately because `export *` does
+ * NOT re-export a module's default binding. The barrel re-exports
+ * `default` from `./ChatThread`, so we forward it explicitly below.
  */
 
-export { ChatThread, default } from "./chat-thread/ChatThread";
-
-export type {
-  ChatTurn,
-  ChatThreadProps,
-  AttachedUserFile,
-  HumanSubmitPhase,
-} from "./chat-thread/types";
-
-export {
-  HUMAN_TOOL_NAMES,
-  SENDING_ANIMATION_MS,
-  SUCCESS_HOLD_MS,
-  FADING_DURATION_MS,
-  VERIFY_FALLBACK_MS,
-} from "./chat-thread/types";
+export * from "./chat-thread/index";
+export { default } from "./chat-thread/ChatThread";

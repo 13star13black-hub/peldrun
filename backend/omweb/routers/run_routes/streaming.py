@@ -33,7 +33,11 @@ from .state import (
     ACTIVE_JOB_TASKS,
     JOB_DELTA_ARTIFACTS,
 )
-from .utils import compute_job_delta_files, resolve_chat
+from .utils import (
+    compute_job_delta_files,
+    resolve_chat,
+    resolve_workspace_root,
+)
 
 
 router = APIRouter()
@@ -314,8 +318,15 @@ async def stream_job_events(job_id: str, after_sequence: int = Query(0, ge=0)):
                     res_data.get("usage") if isinstance(res_data, dict) else None
                 )
 
-                # Compute the delta of files for this specific turn.
-                files_dir_for_delta = project_manager.get_chat_files_dir(chat_id, p_id)
+                # [FIX-WORKSPACE-ROOT] Resolve the SAME root that
+                # ``start_run.py`` captured its snapshot against. The
+                # previous implementation walked the chat-scoped
+                # ``files/`` directory, which is always empty for
+                # project chats (the agent writes into the shared
+                # project workspace or the external workspace), so
+                # ``compute_job_delta_files`` reported no created or
+                # modified files on every project run.
+                files_dir_for_delta = resolve_workspace_root(chat_id, p_id)
                 calculated_delta = compute_job_delta_files(job_id, files_dir_for_delta)
                 JOB_DELTA_ARTIFACTS[job_id] = calculated_delta
                 job_scoped_artifacts[job_id] = calculated_delta
@@ -374,6 +385,22 @@ async def stream_job_events(job_id: str, after_sequence: int = Query(0, ge=0)):
                         # [FIX-ATTACHMENTS-PERSIST] Restore.
                         if _prev_attachments_for_persist is not None:
                             s_data["attachments"] = _prev_attachments_for_persist
+                        # [FIX-ARTIFACT-OPS] Persist the current turn's
+                        # operation records alongside the job id that
+                        # produced them.
+                        #
+                        # Two fields:
+                        #   * artifact_operations       — the list itself
+                        #   * artifact_operations_job_id — the job id
+                        #
+                        # The job-id guard is what lets start_run.py
+                        # attribute the list to the correct turn when the
+                        # next run flushes the previous turn into
+                        # turns[]. Without it, a run that failed before
+                        # its terminal event could reattribute a stale
+                        # list to the wrong turn after a page reload.
+                        s_data["artifact_operations"] = calculated_delta
+                        s_data["artifact_operations_job_id"] = job_id
                         s_file.write_text(
                             json.dumps(s_data, indent=2, ensure_ascii=False),
                             encoding="utf-8",

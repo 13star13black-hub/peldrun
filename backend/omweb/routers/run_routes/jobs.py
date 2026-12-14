@@ -260,12 +260,23 @@ async def get_job_detail(job_id: str):
                 break
 
     # Resolve the produced-files list from the most specific key available.
+    # [FIX-ARTIFACT-OPS] Prefer the in-memory job_scoped_artifacts (set
+    # by streaming.py at every terminal event). Fall back to the
+    # persisted copy ONLY when its job-id guard matches the job being
+    # requested — otherwise a stale list from a previous run would be
+    # misattributed to this one after a page reload.
     resolved_files = (
         job_scoped_artifacts.get(job_id)
         or job_scoped_artifacts.get(actual_job_id)
         or (job_scoped_artifacts.get(chat_id) if chat_id else [])
         or []
     )
+    _persisted_ops = (
+        chat.get("artifact_operations")
+        if chat.get("artifact_operations_job_id") == actual_job_id
+        else None
+    )
+    _artifact_operations = _persisted_ops or resolved_files
 
     # Highest sequence number present in whichever event list was chosen
     # above (live / in-memory / persisted). Used by the frontend stream
@@ -313,6 +324,17 @@ async def get_job_detail(job_id: str):
         "provider": chat.get("provider"),
         "mode": chat.get("mode", "agent"),
         "produced_files": resolved_files,
+        # [FIX-ARTIFACT-OPS] Full operation records for the CURRENT
+        # turn. Same data as produced_files but guaranteed to carry
+        # id / timestamp / previous_path — the fields the frontend
+        # needs to render created / modified / moved / deleted groups
+        # without a second lookup.
+        #
+        # Historical turns carry their own copy under
+        # ``turns[i].artifact_operations`` (written by start_run.py on
+        # the next flush); this top-level field applies ONLY to the
+        # turn currently being viewed.
+        "artifact_operations": _artifact_operations,
         "generative_ui": chat.get("generative_ui"),
         # Multimodal attachment references for the CURRENT turn (not yet
         # archived into turns[]). Consumed by use-job-details.ts to

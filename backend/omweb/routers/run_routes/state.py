@@ -46,10 +46,25 @@ ACTIVE_JOB_EVENTS: Dict[str, List[Dict[str, Any]]] = {}
 # Filesystem snapshot tracking
 # ---------------------------------------------------------------------------
 
-# Pre-execution snapshot of the chat files directory.
-# Shape: job_id -> { relative_path -> (mtime, size) }
-JOB_PRE_SNAPSHOTS: Dict[str, Dict[str, Tuple[float, int]]] = {}
+# Pre-execution snapshot of the workspace root.
+#
+# Shape: job_id -> { relative_path -> { mtime, size, sha256 } }
+#
+# ``sha256`` is ``None`` for files that were too large or had a binary
+# extension at snapshot time. ``compute_job_delta_files`` treats both
+# the dict shape and the legacy ``(mtime, size)`` tuple shape, so this
+# annotation is intentionally loose — the runtime only relies on the
+# key existing and being iterable by the same walker.
+JOB_PRE_SNAPSHOTS: Dict[str, Dict[str, Any]] = {}
 
 # Post-execution delta artifacts derived from the pre-execution snapshot.
-# Shape: job_id -> [ { name, path, size, action, status }, ... ]
+#
+# Shape: job_id -> [
+#   {
+#     id, action, name, path, size, timestamp,
+#     previous_path (only for moves),
+#     status (backward-compat with the old produced_files shape)
+#   },
+#   ...
+# ]
 JOB_DELTA_ARTIFACTS: Dict[str, List[Dict[str, Any]]] = {}

@@ -230,6 +230,12 @@ export function HistoricalTurn({
           isTurnRawTrace={isTurnRawTrace}
           lastThoughtContent={turnLastThought ? turnLastThought.content : undefined}
           producedFiles={turn.producedFiles}
+          // [FIX-ARTIFACT-OPS] Preferred source when non-empty. The
+          // backend writes artifact_operations on every turn flush
+          // after the migration; legacy turns return undefined here
+          // and ChatDeliverable falls back to producedFiles
+          // transparently (zero behavior change for old data).
+          artifactOperations={turn.artifactOperations}
           onSelectFile={onSelectFile}
           copiedSection={copiedSection}
           onCopy={copyText}

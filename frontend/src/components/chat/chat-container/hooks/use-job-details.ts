@@ -2,9 +2,56 @@
 "use client";
 
 import { useCallback, useEffect, useRef } from "react";
-import type { AttachedUserFile, ChatTurn } from "@/components/chat/chat-thread";
+import type {
+  ArtifactOperation,
+  AttachedUserFile,
+  ChatTurn,
+} from "@/components/chat/chat-thread";
 import type { StepEvent } from "@/components/chat/chat-timeline";
 import { safeRender } from "../utils";
+
+
+/**
+ * Normalize a single wire-format operation record into the camelCase
+ * ``ArtifactOperation`` shape. Returns ``null`` for entries that cannot
+ * be rendered (missing path, unknown action) so the caller can filter
+ * them out with a type guard.
+ *
+ * Defensive by design: a single corrupted entry in session.json must
+ * not break the entire operations list.
+ */
+function normalizeArtifactOperation(raw: any): ArtifactOperation | null {
+  if (!raw || typeof raw !== "object") return null;
+  const action = raw.action;
+  if (
+    action !== "created" &&
+    action !== "modified" &&
+    action !== "moved" &&
+    action !== "deleted"
+  )
+    return null;
+  const path = typeof raw.path === "string" ? raw.path : "";
+  if (!path) return null;
+  const name =
+    typeof raw.name === "string" && raw.name
+      ? raw.name
+      : path.split("/").pop() || path;
+  const op: ArtifactOperation = {
+    id:
+      typeof raw.id === "string" && raw.id
+        ? raw.id
+        : `op-${path}-${action}`,
+    action,
+    name,
+    path,
+  };
+  if (typeof raw.previous_path === "string" && raw.previous_path) {
+    op.previousPath = raw.previous_path;
+  }
+  if (typeof raw.size === "number") op.size = raw.size;
+  if (typeof raw.timestamp === "string") op.timestamp = raw.timestamp;
+  return op;
+}
 import type { ChatStatus, TokenUsage, UsageMetrics } from "../types";
 import type { ChildRunState, GeneratedImage } from "@/lib/types";
 import { hydrateChildRunsFromEvents } from "@/lib/hydrate-child-runs";
@@ -176,6 +223,17 @@ interface UseJobDetailsParams {
    */
   setActiveGeneratedImages?: React.Dispatch<
     React.SetStateAction<GeneratedImage[]>
+  >;
+  /**
+   * Setter for the CURRENT turn's artifact operations, extracted from
+   * ``data.artifact_operations`` on the jobs endpoint response.
+   *
+   * Populated only when the backend has already computed them (i.e.,
+   * after a terminal event). For a run that is still streaming, the
+   * list remains empty until the terminal fetch in ChatContainer fires.
+   */
+  setActiveArtifactOperations?: React.Dispatch<
+    React.SetStateAction<ArtifactOperation[]>
   >;
   /**
    * Setter for the CURRENT turn's delegated child-run state.
@@ -362,6 +420,21 @@ export function useJobDetails(params: UseJobDetailsParams) {
       p.setSessionTimestamp(
         data.created_at || data.timestamp || new Date().toLocaleString()
       );
+
+      // [FIX-ARTIFACT-OPS] Hydrate the current turn's operations from
+      // the jobs endpoint. The backend already did the heavy work; this
+      // is just the same normalizer the turns[] loop uses, applied to
+      // the top-level field.
+      if (p.setActiveArtifactOperations) {
+        const currentOps: ArtifactOperation[] = [];
+        if (Array.isArray(data.artifact_operations)) {
+          for (const r of data.artifact_operations) {
+            const op = normalizeArtifactOperation(r);
+            if (op) currentOps.push(op);
+          }
+        }
+        p.setActiveArtifactOperations(currentOps);
+      }
 
       if (data.turns && Array.isArray(data.turns)) {
         const loadedTurns: ChatTurn[] = data.turns.map(
@@ -634,6 +707,17 @@ export function useJobDetails(params: UseJobDetailsParams) {
                 return undefined;
               })(),
               producedFiles: t.produced_files,
+              // [FIX-ARTIFACT-OPS] Preferred source when present. The
+              // backend writes it on every flush after the migration;
+              // legacy turns return undefined here and the renderer
+              // falls back to producedFiles transparently.
+              artifactOperations: Array.isArray(t.artifact_operations)
+                ? (t.artifact_operations as any[])
+                    .map((raw: any) => normalizeArtifactOperation(raw))
+                    .filter(
+                      (x): x is ArtifactOperation => x !== null
+                    )
+                : undefined,
               attachedFiles: t.attachedFiles || undefined,
               usage: t.usage || undefined,
               tokensUsed: t.usage

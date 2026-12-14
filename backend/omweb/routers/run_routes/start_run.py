@@ -44,7 +44,13 @@ from .state import (
     JOB_PRE_SNAPSHOTS,
     JOB_TO_CHAT_ID,
 )
-from .utils import resolve_chat
+from .utils import (
+    resolve_chat,
+    resolve_workspace_root,
+    _should_hash,
+    _should_skip_path,
+    _sha256_of_file,
+)
 
 # [P0-7] Resume endpoint dependencies. The recovery manager and the
 # core executor are imported at module level (not inside the endpoint)
@@ -860,6 +866,27 @@ async def start_run(req: RunRequest, background_tasks: BackgroundTasks):
                             _ext_provider, _ext_model = (
                                 _extract_provider_model_from_events(existing_chat)
                             )
+                            # [FIX-ARTIFACT-OPS] Resolve the operations
+                            # for the turn being flushed. Prefer the
+                            # in-memory job_scoped_artifacts (fast and
+                            # job-scoped, unaffected by disk I/O), and
+                            # fall back to the persisted copy ONLY when
+                            # its job-id guard matches the previous
+                            # job. This lets a process restart between
+                            # turns still attribute the correct
+                            # operations without risking misattribution
+                            # of stale data.
+                            _prev_ops_regen = job_scoped_artifacts.get(prev_jid)
+                            if _prev_ops_regen is None:
+                                if (
+                                    existing_chat.get("artifact_operations_job_id")
+                                    == prev_jid
+                                ):
+                                    _prev_ops_regen = existing_chat.get(
+                                        "artifact_operations", []
+                                    )
+                                else:
+                                    _prev_ops_regen = []
                             turns.append({
                                 # v4.1 FIX: use sanitized id (see above).
                                 "job_id": _turn_job_id,
@@ -868,7 +895,8 @@ async def start_run(req: RunRequest, background_tasks: BackgroundTasks):
                                 "events": prev_ev,
                                 "status": existing_chat.get("status", "completed"),
                                 "created_at": existing_chat.get("updated_at") or existing_chat.get("created_at"),
-                                "produced_files": job_scoped_artifacts.get(prev_jid, []),
+                                "produced_files": _prev_ops_regen,
+                                "artifact_operations": _prev_ops_regen,
                                 "attachedFiles": prev_attached_files,
                                 "model": (
                                     existing_chat.get("model")
@@ -892,6 +920,20 @@ async def start_run(req: RunRequest, background_tasks: BackgroundTasks):
                     _ext_provider, _ext_model = (
                         _extract_provider_model_from_events(existing_chat)
                     )
+                    # [FIX-ARTIFACT-OPS] Same resolution strategy as
+                    # the regenerate branch above — see that block for
+                    # the rationale.
+                    _prev_ops_std = job_scoped_artifacts.get(prev_jid)
+                    if _prev_ops_std is None:
+                        if (
+                            existing_chat.get("artifact_operations_job_id")
+                            == prev_jid
+                        ):
+                            _prev_ops_std = existing_chat.get(
+                                "artifact_operations", []
+                            )
+                        else:
+                            _prev_ops_std = []
                     turns.append({
                         # v4.1 FIX: use sanitized id (see above).
                         "job_id": _turn_job_id,
@@ -900,7 +942,8 @@ async def start_run(req: RunRequest, background_tasks: BackgroundTasks):
                         "events": prev_ev,
                         "status": existing_chat.get("status", "completed"),
                         "created_at": existing_chat.get("updated_at") or existing_chat.get("created_at"),
-                        "produced_files": job_scoped_artifacts.get(prev_jid, []),
+                        "produced_files": _prev_ops_std,
+                        "artifact_operations": _prev_ops_std,
                         "attachedFiles": prev_attached_files,
                         "model": (
                             existing_chat.get("model")
@@ -938,20 +981,65 @@ async def start_run(req: RunRequest, background_tasks: BackgroundTasks):
         turns = []
         agent_prompt = prompt
 
-    # Ensure the workspace directory exists before snapshotting.
+    # Ensure the chat-scoped files directory exists. Kept for backward
+    # compatibility: the attachment-persistence block further down uses
+    # ``files_dir`` as the legacy fallback destination for standalone
+    # chats, and other call sites (resolve_physical_file, the raw-file
+    # route) still resolve against it.
     files_dir = project_manager.get_chat_files_dir(chat_id, project_id)
     files_dir.mkdir(parents=True, exist_ok=True)
 
-    # Capture the pre-execution baseline used later for delta artifact detection.
-    pre_snap: Dict[str, Tuple[float, int]] = {}
-    if files_dir.exists():
-        for root, _dirs, f_names in os.walk(files_dir):
+    # [FIX-WORKSPACE-ROOT] Resolve the actual workspace root that the
+    # agent will write into for THIS chat. For project chats this is the
+    # shared project workspace (or the external workspace configured by
+    # the operator), NOT the chat-scoped ``files/`` directory. Walking
+    # the wrong root previously produced an empty snapshot for every
+    # project chat, which in turn made the post-execution delta empty —
+    # the exact "deliverables card is missing" symptom.
+    snapshot_root = resolve_workspace_root(chat_id, project_id)
+    try:
+        snapshot_root.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        # External workspaces may be read-only or on an unmounted
+        # volume. Fall back silently: the exists() guard below skips
+        # the walk, and the delta computation will report no files
+        # for this run rather than crashing it.
+        pass
+
+    # Capture the pre-execution baseline used later for delta artifact
+    # detection. Relative paths are stored against ``snapshot_root`` so
+    # that ``compute_job_delta_files`` (called from streaming.py) can
+    # compare them against the same physical tree.
+    #
+    # [FIX-ARTIFACT-OPS] Each entry now carries a SHA-256 fingerprint in
+    # addition to mtime and size. The hash is the only reliable signal
+    # for distinguishing a genuine "moved" operation (delete + create
+    # with identical content) from an unrelated "deleted" + "created"
+    # pair. Hashing is gated by size and extension to keep the walk fast
+    # on workspaces with node_modules / dist folders — the trade-off is
+    # that moves of large or binary files will not be detected (they
+    # surface as separate deleted + created records instead), which is
+    # the conservative behavior mandated by the plan.
+    pre_snap: Dict[str, Dict[str, Any]] = {}
+    if snapshot_root.exists():
+        for root, _dirs, f_names in os.walk(snapshot_root):
             for f in f_names:
                 p = Path(root) / f
                 try:
-                    rel_p = str(p.relative_to(files_dir)).replace("\\", "/")
+                    rel_p = str(p.relative_to(snapshot_root)).replace("\\", "/")
+                    if _should_skip_path(rel_p):
+                        continue
                     st = p.stat()
-                    pre_snap[rel_p] = (st.st_mtime, st.st_size)
+                    sha = (
+                        _sha256_of_file(p)
+                        if _should_hash(p, st.st_size)
+                        else None
+                    )
+                    pre_snap[rel_p] = {
+                        "mtime": st.st_mtime,
+                        "size": st.st_size,
+                        "sha256": sha,
+                    }
                 except Exception:
                     pass
     JOB_PRE_SNAPSHOTS[actual_job_id] = pre_snap

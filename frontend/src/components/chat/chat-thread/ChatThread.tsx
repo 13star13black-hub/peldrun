@@ -84,6 +84,7 @@ export function ChatThread({
   elapsedSeconds,
   finalResult,
   producedFiles,
+  activeArtifactOperations = [],
   copiedSection,
   copyText,
   expandedSteps,
@@ -466,6 +467,9 @@ export function ChatThread({
             isTurnRawTrace={isCurrentRawTrace}
             lastThoughtContent={currentLastThought ? currentLastThought.content : undefined}
             producedFiles={producedFiles}
+            // [FIX-ARTIFACT-OPS] Preferred source when non-empty. Falls
+            // back to producedFiles transparently inside ChatDeliverable.
+            artifactOperations={activeArtifactOperations}
             onSelectFile={onSelectFile}
             copiedSection={copiedSection}
             onCopy={copyText}

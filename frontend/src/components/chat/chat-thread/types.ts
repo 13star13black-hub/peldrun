@@ -74,6 +74,38 @@ export type ChatStatus =
   | "interrupted";
 
 
+/**
+ * One file operation performed by a turn.
+ *
+ * Source of truth: the backend's ``artifact_operations`` field, written
+ * by ``streaming.py`` at each terminal event. Field names are converted
+ * from snake_case (wire format) to camelCase (this type) inside
+ * ``use-job-details.ts`` and ``ChatContainer``'s terminal-state fetch,
+ * so every consumer of this type operates on camelCase only.
+ *
+ * Backward compatibility: turns produced before the migration carry only
+ * ``producedFiles`` (a flat ``{name, path}[]``). The frontend treats
+ * ``artifactOperations`` as the preferred source when present and falls
+ * back to ``producedFiles`` otherwise.
+ */
+export interface ArtifactOperation {
+  /** Stable id — used as the React list key. */
+  id: string;
+  /** Discriminator for the render group. */
+  action: "created" | "modified" | "moved" | "deleted";
+  /** Filename component of ``path`` (kept for symmetry with producedFiles). */
+  name: string;
+  /** Workspace-relative path after the operation. */
+  path: string;
+  /** Original workspace-relative path, populated only for ``moved``. */
+  previousPath?: string;
+  /** Size in bytes at the time the operation was recorded. */
+  size?: number;
+  /** ISO 8601 timestamp (UTC) when the operation was recorded. */
+  timestamp?: string;
+}
+
+
 export interface ChatTurn {
   id: string;
   jobId: string;
@@ -85,6 +117,16 @@ export interface ChatTurn {
   status: "completed" | "failed" | "stopped" | "paused";
   tokensUsed?: { input: number; output: number; total: number };
   producedFiles?: { name: string; path: string }[];
+  /**
+   * File operation records for this archived turn.
+   *
+   * Preferred over ``producedFiles`` when present. The two coexist for
+   * backward compatibility: turns persisted before the artifact_operations
+   * migration carry only ``producedFiles``; turns persisted after carry
+   * both, and the renderer uses ``artifactOperations`` to show the four
+   * action groups (created / modified / moved / deleted).
+   */
+  artifactOperations?: ArtifactOperation[];
   attachedFiles?: AttachedUserFile[];
   /**
    * MODEL-GENERATED image references for this turn (Phase 6).
@@ -202,6 +244,14 @@ export interface ChatThreadProps {
   elapsedSeconds: number;
   finalResult: string | null;
   producedFiles: { name: string; path: string }[];
+  /**
+   * File operation records for the CURRENT turn.
+   *
+   * Populated by ChatContainer from ``/api/run/jobs/{id}`` after the run
+   * reaches a terminal state. Preferred over ``producedFiles`` when
+   * non-empty; the renderer shows four action groups in that case.
+   */
+  activeArtifactOperations?: ArtifactOperation[];
   copiedSection: string | null;
   copyText: (text: string, id: string) => void;
   expandedSteps: Record<string, boolean>;

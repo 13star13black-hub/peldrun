@@ -39,6 +39,7 @@ export {
 
 export type {
   AttachedUserFile,
+  ArtifactOperation,
   ChatTurn,
   ChatThreadProps,
   HumanSubmitPhase,
