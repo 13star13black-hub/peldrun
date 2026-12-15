@@ -1,0 +1,242 @@
+{
+  "generatedAt": "2026-12-15T17:59:09.629Z",
+  "desktop": {
+    "fileCount": 27,
+    "totalBytes": 24066969,
+    "files": [
+      {
+        "path": "desktop/.cache/cpython-3.12.16+20261124-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+        "bytes": 22388338,
+        "ext": ".gz"
+      },
+      {
+        "path": "desktop/.gitignore",
+        "bytes": 46,
+        "ext": ""
+      },
+      {
+        "path": "desktop/audit/inventory.mjs",
+        "bytes": 7973,
+        "ext": ".mjs"
+      },
+      {
+        "path": "desktop/build-resources/entitlements.mac.plist",
+        "bytes": 687,
+        "ext": ".plist"
+      },
+      {
+        "path": "desktop/electron-builder.config.cjs",
+        "bytes": 2903,
+        "ext": ".cjs"
+      },
+      {
+        "path": "desktop/env-config.json",
+        "bytes": 99,
+        "ext": ".json"
+      },
+      {
+        "path": "desktop/locks/darwin-arm64.txt",
+        "bytes": 293905,
+        "ext": ".txt"
+      },
+      {
+        "path": "desktop/locks/darwin-x64.txt",
+        "bytes": 293905,
+        "ext": ".txt"
+      },
+      {
+        "path": "desktop/locks/linux-arm64.txt",
+        "bytes": 294281,
+        "ext": ".txt"
+      },
+      {
+        "path": "desktop/locks/linux-x64.txt",
+        "bytes": 294281,
+        "ext": ".txt"
+      },
+      {
+        "path": "desktop/locks/win32-x64.txt",
+        "bytes": 291258,
+        "ext": ".txt"
+      },
+      {
+        "path": "desktop/package-lock.json",
+        "bytes": 129052,
+        "ext": ".json"
+      },
+      {
+        "path": "desktop/package.json",
+        "bytes": 1141,
+        "ext": ".json"
+      },
+      {
+        "path": "desktop/README.md",
+        "bytes": 18549,
+        "ext": ".md"
+      },
+      {
+        "path": "desktop/scripts/after-pack.cjs",
+        "bytes": 1267,
+        "ext": ".cjs"
+      },
+      {
+        "path": "desktop/scripts/backend-smoke.py",
+        "bytes": 1796,
+        "ext": ".py"
+      },
+      {
+        "path": "desktop/scripts/lock-env.mjs",
+        "bytes": 2749,
+        "ext": ".mjs"
+      },
+      {
+        "path": "desktop/scripts/prepare-code.mjs",
+        "bytes": 3369,
+        "ext": ".mjs"
+      },
+      {
+        "path": "desktop/scripts/prepare-env.mjs",
+        "bytes": 10771,
+        "ext": ".mjs"
+      },
+      {
+        "path": "desktop/scripts/prepare-frontend.mjs",
+        "bytes": 2194,
+        "ext": ".mjs"
+      },
+      {
+        "path": "desktop/scripts/smoke.mjs",
+        "bytes": 2174,
+        "ext": ".mjs"
+      },
+      {
+        "path": "desktop/SECURITY.md",
+        "bytes": 796,
+        "ext": ".md"
+      },
+      {
+        "path": "desktop/src/env.js",
+        "bytes": 6332,
+        "ext": ".js"
+      },
+      {
+        "path": "desktop/src/main.js",
+        "bytes": 15345,
+        "ext": ".js"
+      },
+      {
+        "path": "desktop/src/ports.json",
+        "bytes": 44,
+        "ext": ".json"
+      },
+      {
+        "path": "desktop/src/splash.html",
+        "bytes": 1243,
+        "ext": ".html"
+      },
+      {
+        "path": "desktop/src/update.js",
+        "bytes": 2471,
+        "ext": ".js"
+      }
+    ]
+  },
+  "electronReferences": [
+    {
+      "file": "desktop/README.md",
+      "matches": 12
+    },
+    {
+      "file": "desktop/package.json",
+      "matches": 9
+    },
+    {
+      "file": "desktop/audit/inventory.mjs",
+      "matches": 6
+    },
+    {
+      "file": "desktop/src/update.js",
+      "matches": 5
+    },
+    {
+      "file": "desktop/SECURITY.md",
+      "matches": 3
+    },
+    {
+      "file": "desktop/src/env.js",
+      "matches": 3
+    },
+    {
+      "file": "desktop/src/main.js",
+      "matches": 3
+    },
+    {
+      "file": "desktop/electron-builder.config.cjs",
+      "matches": 2
+    },
+    {
+      "file": "desktop/scripts/after-pack.cjs",
+      "matches": 1
+    },
+    {
+      "file": "desktop/scripts/smoke.mjs",
+      "matches": 1
+    }
+  ],
+  "packageJson": {
+    "name": "peldrun-desktop",
+    "version": "1.0.0",
+    "scripts": {
+      "lock": "node scripts/lock-env.mjs",
+      "prepare:env": "node scripts/prepare-env.mjs",
+      "prepare:code": "node scripts/prepare-code.mjs",
+      "prepare:frontend": "node scripts/prepare-frontend.mjs",
+      "prepare:all": "npm run prepare:env && npm run prepare:code && npm run prepare:frontend",
+      "dev": "electron .",
+      "pack": "electron-builder --config electron-builder.config.cjs --dir",
+      "dist": "electron-builder --config electron-builder.config.cjs --publish never",
+      "smoke": "node scripts/smoke.mjs"
+    },
+    "dependencies": {
+      "electron-updater": "6.8.11"
+    },
+    "devDependencies": {
+      "electron": "45.5.0",
+      "electron-builder": "26.18.0"
+    }
+  },
+  "ports": {
+    "backend": 18088,
+    "frontend": 13088
+  },
+  "envConfig": {
+    "pbsTag": "20261124",
+    "pythonMinor": "3.12",
+    "envRevision": 1,
+    "includeBrowsers": true
+  },
+  "rootContext": {
+    "workflows": [
+      "ci.yml",
+      "desktop-release.yml",
+      "memory-quality.yml"
+    ],
+    "dockerFiles": [
+      "backend.Dockerfile",
+      "frontend.Dockerfile"
+    ],
+    "patches": [
+      "peldrun-repo-fixes.patch"
+    ],
+    "startScripts": [
+      "start-all.ps1",
+      "start-backend-debug.ps1",
+      "start-backend.ps1",
+      "start-frontend.ps1"
+    ],
+    "hasDockerCompose": true,
+    "hasBackend": true,
+    "hasFrontend": true,
+    "hasConfig": true
+  }
+}

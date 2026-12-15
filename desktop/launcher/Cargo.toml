@@ -1,0 +1,15 @@
+[package]
+name = "peldrun-launcher"
+version = "0.1.0"
+edition = "2021"
+description = "PELDRUN desktop launcher: local service supervisor"
+publish = false
+
+[dependencies]
+# Milestone 1 intentionally uses only the Rust standard library.
+# External crates (proxy, tray, splash) are added in later milestones.
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
