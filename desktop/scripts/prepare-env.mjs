@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+// desktop/scripts/prepare-env.mjs
 /**
  * Builds the ENVIRONMENT layer for the OS/arch this script runs on:
  * a standalone CPython + every backend dependency (pinned, hash-checked) +
@@ -24,6 +24,7 @@
 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -50,6 +51,18 @@ if (!TRIPLE) throw new Error(`Unsupported build platform: ${KEY}`);
 
 /** Windows: use the system bsdtar; Git-for-Windows' GNU tar misreads "C:\\..." as a remote host. */
 const TAR = IS_WIN ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
+
+/**
+ * Isolation. The embedded interpreter has the same version (and therefore the same
+ * user-site path) as a Python already installed on the build machine, e.g.
+ * the per-user site-packages folder under AppData/Roaming on Windows. Without this, pip sees those packages,
+ * prints "Requirement already satisfied" and installs NOTHING into the environment.
+ */
+const PY_ENV = (() => {
+  const env = { ...process.env, PYTHONNOUSERSITE: "1", PIP_CONFIG_FILE: os.devnull, PIP_REQUIRE_VIRTUALENV: "0" };
+  for (const k of ["PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PIP_TARGET", "PIP_PREFIX"]) delete env[k];
+  return env;
+})();
 
 function run(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, { stdio: "inherit", ...opts });
@@ -98,20 +111,39 @@ function installLock(py) {
   const lock = path.join(DESKTOP, "locks", `${KEY}.txt`);
   if (!fs.existsSync(lock)) throw new Error(`Missing lock file ${lock} — run "npm run lock" (needs uv)`);
   // Exact versions + hashes: pip refuses anything that is not in the lock.
-  run(py, [
-    "-m", "pip", "install",
-    "--disable-pip-version-check", "--no-warn-script-location",
-    "--require-hashes", "--no-deps",
-    "-r", lock,
-  ]);
+  run(
+    py,
+    [
+      "-m", "pip", "install",
+      "--disable-pip-version-check", "--no-warn-script-location",
+      "--require-hashes", "--no-deps",
+      "-r", lock,
+    ],
+    { env: PY_ENV }
+  );
+  assertIsolated(py);
   return lock;
+}
+
+/** Fail the build if the packages did not land inside the environment we are about to archive. */
+function assertIsolated(py) {
+  const r = spawnSync(py, ["-c", "import fastapi, sys; print(fastapi.__file__)"], { encoding: "utf8", env: PY_ENV });
+  const where = (r.stdout || "").trim();
+  const norm = (p) => path.resolve(p).toLowerCase();
+  if (r.status !== 0 || !norm(where).startsWith(norm(ENV_DIR))) {
+    throw new Error(
+      `Packages are not inside the embedded environment (fastapi resolved to: ${where || r.stderr}). ` +
+        "Something on this machine leaked into the build; delete desktop/build and retry."
+    );
+  }
+  console.log("Isolation check OK: packages live inside", ENV_DIR);
 }
 
 function installBrowsers(py) {
   if (!config.includeBrowsers || process.env.PELDRUN_SKIP_BROWSERS === "1") return false;
   const dir = path.join(ENV_DIR, "browsers");
   run(py, ["-m", "playwright", "install", "chromium"], {
-    env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: dir },
+    env: { ...PY_ENV, PLAYWRIGHT_BROWSERS_PATH: dir },
   });
   return fs.existsSync(dir);
 }
@@ -121,6 +153,7 @@ function trimSitePackages(py) {
   if (process.env.PELDRUN_NO_TRIM === "1") return;
   const purelib = spawnSync(py, ["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"], {
     encoding: "utf8",
+    env: PY_ENV,
   }).stdout.trim();
   let removed = 0;
   const walk = (dir) => {
@@ -143,9 +176,11 @@ function precompile(py) {
   // checked-hash pycs stay valid when installers or file copies change mtimes.
   const stdlib = spawnSync(py, ["-c", "import sysconfig; print(sysconfig.get_paths()['stdlib'])"], {
     encoding: "utf8",
+    env: PY_ENV,
   }).stdout.trim();
   const r = spawnSync(py, ["-m", "compileall", "-q", "-j", "0", "--invalidation-mode", "checked-hash", stdlib], {
     stdio: "inherit",
+    env: PY_ENV,
   });
   if (r.status !== 0) console.warn("compileall reported files that do not compile (legacy Python 2 files in packages; harmless)");
 }
