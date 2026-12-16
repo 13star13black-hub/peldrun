@@ -25,7 +25,12 @@
  *   PELDRUN_PIP_TIMEOUT_MS     hard ceiling for one pip run (default 1800000 = 30 min)
  *   PELDRUN_ENV_SOURCE         package source: pip (default) | venv | venv+pip | skip
  *   PELDRUN_ENV_SOURCE_PATH    path to a developer venv when PELDRUN_ENV_SOURCE=venv
- *   PELDRUN_ENV_STRICT         1 = abort on any lock/installed version mismatch
+  *   PELDRUN_ENV_STRICT         1 = abort when the installed packages differ from the lock
+ *                              (missing, wrong version, or not in the lock); 0 = only warn.
+ *                              Default: 1 for the unverified sources, 0 for "pip".
+ *   PELDRUN_ALLOW_UNVERIFIED_ARCHIVE
+ *                              1 = allow building the .tar.gz from an unverified source
+ *                              (local testing only; refused in CI regardless)
  *
  * Progress behaviour
  *   - Live progress bars use \r and only activate when stdout is a TTY.
@@ -78,6 +83,54 @@ if (!TRIPLE) throw new Error(`Unsupported build platform: ${KEY}`);
  */
 const ENV_SOURCE = process.env.PELDRUN_ENV_SOURCE || "pip";
 const ENV_SOURCE_PATH = process.env.PELDRUN_ENV_SOURCE_PATH || "";
+
+/**
+ * Supply-chain policy.
+ *
+ * Only the default "pip" source is verified end to end: every package comes from
+ * the hash-pinned lock and pip refuses anything else. The other sources copy or
+ * assume packages that nobody hashed, so they are for local development only:
+ *   - they can never run in CI;
+ *   - they can only produce an archive when explicitly allowed;
+ *   - their environments get a different id and an "-unverified" archive name, so
+ *     they can never be mistaken for (or collide with) an official environment.
+ */
+const VALID_SOURCES = ["pip", "venv", "venv+pip", "skip"];
+const UNVERIFIED = ENV_SOURCE !== "pip";
+const IN_CI = ["true", "1"].includes(String(process.env.CI || "").toLowerCase()) || process.env.GITHUB_ACTIONS === "true";
+
+/** Strict by default for unverified sources; PELDRUN_ENV_STRICT=0/1 overrides. */
+const STRICT_VERSIONS = process.env.PELDRUN_ENV_STRICT ? process.env.PELDRUN_ENV_STRICT === "1" : UNVERIFIED;
+
+/** Distributions that ship with the interpreter and are intentionally absent from the lock. */
+const BUNDLED_TOOLING = new Set(["pip", "setuptools", "wheel"]);
+
+/** Runs before anything on disk is touched, so a refused build has no side effects. */
+function enforceSourcePolicy() {
+  if (!VALID_SOURCES.includes(ENV_SOURCE)) {
+    throw new Error(`Unknown PELDRUN_ENV_SOURCE: ${ENV_SOURCE} (expected ${VALID_SOURCES.join("|")})`);
+  }
+  if (!UNVERIFIED) return;
+
+  if (IN_CI) {
+    throw new Error(
+      `PELDRUN_ENV_SOURCE=${ENV_SOURCE} is refused in CI: its packages are not hash-verified. ` +
+        "Unset PELDRUN_ENV_SOURCE to build from the lock with pip."
+    );
+  }
+  const wantsArchive = process.env.PELDRUN_NO_ARCHIVE !== "1";
+  if (wantsArchive && process.env.PELDRUN_ALLOW_UNVERIFIED_ARCHIVE !== "1") {
+    throw new Error(
+      `PELDRUN_ENV_SOURCE=${ENV_SOURCE} would produce an archive from unverified packages. ` +
+        "For local testing set PELDRUN_NO_ARCHIVE=1 (no archive) or PELDRUN_ALLOW_UNVERIFIED_ARCHIVE=1. " +
+        "Never publish such an archive."
+    );
+  }
+  log("=".repeat(72));
+  log(`WARNING: PELDRUN_ENV_SOURCE=${ENV_SOURCE}: packages are NOT hash-verified.`);
+  log(`The result is marked unverified (own env id, "-unverified" archive). Strict check: ${STRICT_VERSIONS ? "on" : "off"}.`);
+  log("=".repeat(72));
+}
 
 /** Windows: use the system bsdtar; Git-for-Windows' GNU tar misreads "C:\\..." as a remote host. */
 const TAR = IS_WIN ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
@@ -538,25 +591,33 @@ function verifyVersionsMatchLock(py, lockFile) {
 
   const missing = [];
   const mismatched = [];
+  const extra = [];
   for (const [name, version] of expected) {
     const got = installed.get(name);
     if (!got) missing.push(`${name}==${version}`);
     else if (got !== version) mismatched.push(`${name}: expected=${version} got=${got}`);
   }
+  // The lock is the complete closure (installed with --no-deps), so every other
+  // distribution is foreign, for example one carried over from a developer venv.
+  for (const [name, version] of installed) {
+    if (!expected.has(name) && !BUNDLED_TOOLING.has(name)) extra.push(`${name}==${version}`);
+  }
 
-  if (missing.length === 0 && mismatched.length === 0) {
-    log(`version check: all ${expected.size} packages match the lock`);
+  if (missing.length === 0 && mismatched.length === 0 && extra.length === 0) {
+    log(`version check: all ${expected.size} packages match the lock, nothing else is installed`);
     return;
   }
 
-  log(`version check: ${missing.length} missing, ${mismatched.length} mismatched out of ${expected.size}`);
+  log(`version check: ${missing.length} missing, ${mismatched.length} mismatched, ${extra.length} not in the lock (lock has ${expected.size})`);
   for (const m of missing.slice(0, 10)) log(`  MISSING: ${m}`);
   for (const m of mismatched.slice(0, 10)) log(`  MISMATCH: ${m}`);
+  for (const m of extra.slice(0, 10)) log(`  EXTRA: ${m}`);
   if (missing.length > 10) log(`  ... and ${missing.length - 10} more missing`);
   if (mismatched.length > 10) log(`  ... and ${mismatched.length - 10} more mismatched`);
+  if (extra.length > 10) log(`  ... and ${extra.length - 10} more not in the lock`);
 
-  if (process.env.PELDRUN_ENV_STRICT === "1") {
-    throw new Error(`Version mismatch (PELDRUN_ENV_STRICT=1): see above`);
+  if (STRICT_VERSIONS) {
+    throw new Error("The environment does not match the lock (strict mode, PELDRUN_ENV_STRICT=0 disables): see above");
   }
   log("version check: continuing anyway (set PELDRUN_ENV_STRICT=1 to abort)");
 }
@@ -626,7 +687,8 @@ async function installLock(py) {
   if (!fs.existsSync(lock)) throw new Error(`Missing lock file ${lock} — run "npm run lock" (needs uv)`);
 
   if (ENV_SOURCE === "skip") {
-    log("installLock: skipped (PELDRUN_ENV_SOURCE=skip)");
+    log("installLock: skipped (PELDRUN_ENV_SOURCE=skip), verifying what is already installed");
+    verifyVersionsMatchLock(py, lock);
     assertIsolated(py);
     return lock;
   }
@@ -858,6 +920,7 @@ function adHocSignMacBinaries() {
 
 // ---------------------------------------------------------------------------
 
+enforceSourcePolicy();
 log(`Building environment for ${KEY} (${TRIPLE})`);
 log(`Python ${process.version} on ${os.type()} ${os.release()}`);
 
@@ -879,6 +942,8 @@ const id = createHash("sha256")
       revision: config.envRevision,
       trimmed: process.env.PELDRUN_NO_TRIM !== "1",
       browsers: hasBrowsers,
+      // Official ("pip") ids are unchanged; every other source gets an id of its own.
+      ...(UNVERIFIED ? { source: ENV_SOURCE } : {}),
     })
   )
   .digest("hex")
@@ -889,7 +954,9 @@ const info = {
   platform: KEY,
   python: IS_WIN ? "python/python.exe" : "python/bin/python3",
   hasBrowsers,
-  file: `peldrun-env-${id}-${KEY}.tar.gz`,
+  source: ENV_SOURCE,
+  verified: !UNVERIFIED,
+  file: `peldrun-env-${id}-${KEY}${UNVERIFIED ? "-unverified" : ""}.tar.gz`,
   sha256: null,
   size: null,
   url: null,

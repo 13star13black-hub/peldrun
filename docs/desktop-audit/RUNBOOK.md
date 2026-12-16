@@ -131,7 +131,7 @@ userData root per OS (Electron `app.getPath("userData")`):
 │   ├── config/             seeded once, never overwritten by upgrades
 │   └── storage/            chats, projects, store, peldrun_runtime.db
 ├── runtimes/<env-id>/      downloaded Python env;‍ ".ok" marker file
-├── logs/                   desktop.log, backend.log, frontend.log (+ .﻿1 rotation)
+├── logs/                   desktop.log, backend.log, frontend.log (+ . 1 rotation)
 └── backups/<version>-<ts>/ *.⁬db / *.sqlite copies, last 3 kept
 ```
 
@@ -280,7 +280,7 @@ npm run dev                          # electron .
 
 ## 16. Audit Findings and Risks
 
-1. Real-looking api_key values in config/config.toml (repo history included).‪
+1. Real-looking api_key values in config/config.toml (repo history included).
    Action: rotate keys, remove from repo,⁢ decide on history cleanup.⁫
 2. Backend writes next to its own code;​ current mitigation is the writable
    copy in userData.⁮ Conflicts with the read-only install-dir security goal.︎
@@ -288,8 +288,8 @@ npm run dev                          # electron .
    24.21.0. Compatibility watch item for build scripts.⁪
 4. License mismatch: desktop/package.︊json says Apache-2.⁭0;⁭ repository README
    says MIT. Clarify before release.⁯
-5. Platform coverage: only Linux x64 has been tested upstream.‬ Windows and
-   macOS are untested;⁠ the audit machine is Windows,﻿ so this transition will
+5. Platform coverage: only Linux x64 has been tested upstream. Windows and
+   macOS are untested;⁠ the audit machine is Windows,  so this transition will
    produce the first real Windows verification.⁡
 6. Desktop ports must not change after release (origin / localStorage).
 
