@@ -35,6 +35,15 @@ pub fn spawn_service(
 ) -> Result<Service, String> {
     let (log, log_path) = open_log(log_dir, name)?;
     let stderr = log.try_clone().map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(|| {
+            libc::setpgid(0, 0);
+            Ok(())
+        });
+    }
+
     let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
@@ -44,26 +53,34 @@ pub fn spawn_service(
     Ok(Service { name, child, log_path })
 }
 
-// Kill the entire process tree. Windows uses taskkill /T /F, matching the
-// behavior of the previous Electron shell. POSIX process groups come later.
-pub fn stop_tree(child: &mut Child) {
-    #[cfg(windows)]
-    {
-        let pid = child.id().to_string();
-        let _ = Command::new("taskkill")
-            .args(["/PID", pid.as_str(), "/T", "/F"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-// Stop services in reverse start order (frontend first, backend last).
+// Stop services in reverse start order with a graceful shutdown phase.
 pub fn stop_all(services: &mut [Service]) {
     for service in services.iter_mut().rev() {
         println!("Stopping {} (process tree)...", service.name);
-        stop_tree(&mut service.child);
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(service.child.id() as i32), libc::SIGTERM);
+        }
+        #[cfg(windows)]
+        {
+            let pid = service.child.id().to_string();
+            let _ = Command::new("taskkill")
+                .args(["/PID", pid.as_str(), "/T", "/F"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
+    #[cfg(unix)]
+    std::thread::sleep(std::time::Duration::from_secs(2));
+
+    for service in services.iter_mut().rev() {
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(service.child.id() as i32), libc::SIGKILL);
+        }
+        let _ = service.child.kill();
+        let _ = service.child.wait();
     }
 }

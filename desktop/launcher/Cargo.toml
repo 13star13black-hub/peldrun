@@ -1,3 +1,4 @@
+# desktop/launcher/Cargo.toml
 [package]
 name = "peldrun-launcher"
 version = "0.1.0"
@@ -6,8 +7,28 @@ description = "PELDRUN desktop launcher: local service supervisor"
 publish = false
 
 [dependencies]
-# Milestone 1 intentionally uses only the Rust standard library.
-# External crates (proxy, tray, splash) are added in later milestones.
+ctrlc = "3.4"
+# OS CSPRNG for session tokens. Never use a pseudo-random generator here.
+getrandom = "0.2"
+
+# POSIX only: Windows uses a named mutex and needs no file locking crate.
+[target.'cfg(not(windows))'.dependencies]
+fs2 = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_JobObjects",
+    # JOBOBJECT_EXTENDED_LIMIT_INFORMATION is gated by this feature (IO_COUNTERS).
+    "Win32_System_Threading",
+    "Win32_Security",
+    # ShellExecuteW opens the default browser with no intermediate shell.
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging"
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [profile.release]
 lto = true
