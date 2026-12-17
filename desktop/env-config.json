@@ -1,6 +1,7 @@
 {
   "pbsTag": "20261124",
   "pythonMinor": "3.12",
+  "nodeVersion": "22.24.0",
   "envRevision": 1,
   "includeBrowsers": true
 }

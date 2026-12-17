@@ -61,7 +61,7 @@ export function ProjectAutomationStats({ projectId }: Props) {
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
       {/* Automations */}
-      <div className="border border-border rounded-lg bg-card p-3">
+      <div className="border border-card rounded-sm bg-card p-3 shadow-sm">
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground mb-2">
           <Bot size={12} />
           <span>Automations</span>
@@ -81,7 +81,7 @@ export function ProjectAutomationStats({ projectId }: Props) {
       </div>
 
       {/* Cases */}
-      <div className="border border-border rounded-lg bg-card p-3">
+      <div className="border border-card rounded-sm bg-card p-3 shadow-sm">
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground mb-2">
           <LifeBuoy size={12} />
           <span>Support cases</span>
@@ -98,7 +98,7 @@ export function ProjectAutomationStats({ projectId }: Props) {
       </div>
 
       {/* Service health */}
-      <div className="border border-border rounded-lg bg-card p-3">
+      <div className="border border-card rounded-sm bg-card p-3 shadow-sm">
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground mb-2">
           <Activity size={12} />
           <span>Service</span>

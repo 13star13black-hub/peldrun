@@ -83,6 +83,9 @@ if TYPE_CHECKING:
     from omweb.automation.ports.project_context import (
         ProjectContextPort,
     )
+    from omweb.automation.ports.conversation_history import (
+        ConversationHistoryPort,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +176,24 @@ class ExecutionServices:
     at their own point of use with a clear message.
     """
     agent_runner: AgentRunPort | None = None
+    """Headless PELDRUN agent runtime (Phase 3).
+
+    Used by the ``agent.run`` node to invoke the full agent loop
+    (tool discovery, multi-step reasoning) rather than a single
+    LLM call. When ``None``, ``agent.run`` fails with a clear
+    error at ``require_agent_runner()``.
+
+    Available regardless of scope (global or project); unlike
+    ``knowledge_source``/``memory_source``, this is NOT scoped
+    to a project. The adapter itself enforces the workspace
+    boundary passed in ``AgentRunRequest.workspace_root``."""
+    conversation_history: ConversationHistoryPort | None = None
+    """Scope-independent reader of recent chat messages.
+
+    The NODE derives the scope (project id or GLOBAL_SCOPE_ID)
+    from ``project_id``; the port never trusts a scope coming
+    from templates. Available in both global and project scopes.
+    """
     """Headless PELDRUN agent runtime (Phase 3).
 
     Used by the ``agent.run`` node to invoke the full agent loop
@@ -418,6 +439,22 @@ class ExecutionServices:
                 },
             )
         return self.tool_registry
+
+    def require_conversation_history(self) -> ConversationHistoryPort:
+        """Return the conversation-history reader, or raise a clear error."""
+        if self.conversation_history is None:
+            from omweb.automation.shared.errors import ExecutionError
+
+            raise ExecutionError(
+                "This node requires a ConversationHistory reader, "
+                "but none is available. Ensure the composition root "
+                "wired ExecutionServices.conversation_history.",
+                extra={
+                    "reason": "missing_service",
+                    "service": "conversation_history",
+                },
+            )
+        return self.conversation_history
 
 
 __all__ = ["ExecutionServices"]

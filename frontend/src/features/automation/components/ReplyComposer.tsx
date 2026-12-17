@@ -102,7 +102,7 @@ export function ReplyComposer({
 
   return (
     <div className="border border-border rounded-lg bg-card">
-      <div className="px-3 py-2 border-b border-border flex items-center justify-between gap-2">
+      <div className="px-2 py-2 border-b border-border flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
           Compose reply
         </span>
@@ -113,12 +113,12 @@ export function ReplyComposer({
         )}
       </div>
 
-      <div className="p-3 space-y-2">
+      <div className="p-1 space-y-1">
         <textarea
           value={text}
           onChange={(e) => setText(e.target.value)}
           disabled={disabled || busy}
-          rows={5}
+          rows={2}
           placeholder={
             disabled
               ? `Cannot reply to a ${caseStatus} case.`

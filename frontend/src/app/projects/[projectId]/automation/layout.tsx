@@ -83,7 +83,7 @@ export default function ProjectAutomationLayout({
     <div className="flex flex-col h-full">
       <ProjectScopeBanner projectName={projectName} />
 
-      <nav className="border-b border-border bg-custom px-4 flex items-center gap-0.5 shrink-0 overflow-x-auto">
+      <nav className="border-b border-border bg-muted px-4 flex items-center gap-0.5 shrink-0 overflow-x-auto">
         {TABS.map(({ segment, label, icon: Icon }) => {
           const href = segment ? `${base}/${segment}` : base;
           const active = segment
@@ -121,7 +121,7 @@ export default function ProjectAutomationLayout({
         ))}
       </nav>
 
-      <div className="flex-1 overflow-auto min-h-0">{children}</div>
+      <div className="flex-1 overflow-auto min-h-0 bg-setbg">{children}</div>
     </div>
   );
 }

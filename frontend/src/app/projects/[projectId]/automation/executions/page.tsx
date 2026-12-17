@@ -178,7 +178,7 @@ export default function ProjectExecutionsPage() {
               {runs.map((run) => (
                 <tr
                   key={run.run_id}
-                  className="border-t border-border hover:bg-muted/30 transition-colors"
+                  className="border-t border-border bg-card hover:bg-muted/30 transition-colors"
                 >
                   <td className="px-3 py-2 font-mono text-xs">
                     {truncateId(run.run_id, 8)}

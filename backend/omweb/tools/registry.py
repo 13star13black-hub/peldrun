@@ -96,6 +96,28 @@ class ToolRegistry:
     def get_bundle_manager(self) -> Optional["BundleManager"]:
         return self._bundle_manager
 
+    def invalidate_tool_instance(self, tool_id: str) -> None:
+        """
+        Drop the cached runtime instance for a tool.
+
+        Called after a bundle install/upgrade so the next resolution loads
+        the newly activated blob instead of a stale in-memory instance.
+        User settings are re-injected on the next load (_load_from_bundle).
+        """
+        self._loaded_custom_instances.pop(tool_id, None)
+
+    def set_tool_enabled(self, tool_id: str, enabled: bool) -> None:
+        """
+        Persist the enablement flag for a tool without toggling.
+
+        Used by the catalog installer so a freshly installed tool is active
+        immediately, even if a previous install of the same id was left
+        disabled in tools_state.json.
+        """
+        states = self._load_states()
+        states[tool_id] = bool(enabled)
+        self._save_states(states)
+
     # ── Builtin discovery ──────────────────────────────────────────────────
 
     def _init_builtin_tools(self) -> Dict[str, Dict[str, Any]]:

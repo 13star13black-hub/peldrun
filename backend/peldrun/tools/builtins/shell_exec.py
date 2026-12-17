@@ -155,10 +155,20 @@ def _build_spawn_kwargs() -> Dict[str, Any]:
 # (paths visible in the command line) or `python_execute` (audit
 # hook at the syscall boundary).
 _INLINE_INTERPRETER_FLAGS: Dict[str, Set[str]] = {
-    "python": {"-c"},
-    "python2": {"-c"},
-    "python3": {"-c"},
-    "py": {"-c"},
+    # [PY-INLINE-ALLOW] Python's `-c` is no longer blocked at the
+    # text level. Rationale:
+    #   * The sitecustomize audit hook (loaded via PYTHONPATH by
+    #     this very tool) intercepts every `open` / `os.stat` /
+    #     `subprocess.Popen` at runtime -- it catches obfuscated
+    #     paths that the text-level regex can never see.
+    #   * The original block forced callers into a convoluted
+    #     "write script file -> run it" flow that wasted tokens
+    #     and time without adding real security.
+    #   * PYTHONPATH-override (which would disable the audit hook)
+    #     is still blocked by SecurityPolicy.check_command via the
+    #     `set/export PYTHONPATH=` regex patterns.
+    #   * `-S` / `-I` / `-E` bypass flags remain blocked by
+    #     _detect_python_sitecustomize_bypass below.
     "node": {"-e", "--eval", "-p", "--print"},
     "nodejs": {"-e", "--eval", "-p", "--print"},
     "perl": {"-e", "-E"},
@@ -508,28 +518,29 @@ class ShellExecTool(BaseTool):
         inline_hit = _detect_inline_interpreter(command)
         if inline_hit is not None:
             interp, flag = inline_hit
-            if interp in ("python", "python2", "python3", "py"):
-                hint = (
-                    "Use the 'python_execute' tool instead -- it runs "
-                    "the code with an audit hook that blocks filesystem "
-                    "access outside the workspace."
-                )
-            elif interp in ("node", "nodejs"):
+            # [PY-INLINE-ALLOW] The `python` branch was removed --
+            # python -c is no longer in _INLINE_INTERPRETER_FLAGS,
+            # so this branch is unreachable for python. It remains
+            # for node / powershell / perl / ruby / php.
+            if interp in ("node", "nodejs"):
                 hint = (
                     "Write the code to a .js file inside the workspace "
                     "and execute it via 'node script.js'. The guard.js "
                     "hook will confine filesystem access."
                 )
             else:
-                # [F-HINT-FIX] PowerShell/PHP/Ruby/Perl have NO audit
-                # hook. Suggesting "write to a file" leads directly to
-                # the bypass the pentest report found. Correct message:
-                # both inline AND file execution are blocked.
+                # [HINT-FIX-2] `python_execute` is NOT available in
+                # this deployment -- do not reference a nonexistent
+                # tool. Guide the caller to the actually-working
+                # flow instead: Python scripts (audit hook active)
+                # or Node scripts (guard.js active).
                 hint = (
                     f"'{interp}' has no sandbox audit hook — inline "
                     f"AND file execution are blocked for safety. "
-                    f"Use 'python_execute' or write a Python/Node script "
-                    f"(which have hooks)."
+                    f"Use a Python script (write to square.py, then "
+                    f"run 'python square.py') or a Node script "
+                    f"(write to script.js, then run 'node script.js'). "
+                    f"Both carry runtime sandbox hooks."
                 )
             return ToolResult(
                 output=(

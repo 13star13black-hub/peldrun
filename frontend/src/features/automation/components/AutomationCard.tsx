@@ -17,6 +17,7 @@ import { AutomationActions } from "./AutomationActions";
 import { formatRelativeTime, truncateId } from "../lib/format";
 import { useProjectStore } from "@/stores/project-store";
 import type { Automation } from "../types";
+import { Icon } from '@/components/Icon/Icon';
 
 type CardContext = "global" | "project";
 
@@ -52,11 +53,12 @@ export function AutomationCard({
   return (
     <motion.div
       whileHover={{ y: -2, transition: { duration: 0.15 } }}
-      className="group bg-card border border-border rounded-lg p-4 hover:border-rb/40 hover:shadow-sm transition-colors"
+      className="group bg-card border border-card rounded-sm p-4 hover:border-rb/40 hover:shadow-sm transition-colors"
     >
       <div className="flex items-start gap-3">
-        <div className="shrink-0 p-2 bg-muted rounded-md">
-          <Bot size={16} className="text-muted-foreground" />
+        <div className="shrink-0 p-2">
+           <Icon name="workflow" size={32} />
+
         </div>
 
         <div className="flex-1 min-w-0">

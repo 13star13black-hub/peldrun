@@ -37,6 +37,8 @@ from omweb.memory.api import memory_agentic
 from omweb.routers.store import bundles as store_bundles
 from omweb.routers.store import extensions as store_extensions
 from omweb.routers.store import providers as store_providers
+from omweb.routers.store import tool_catalog as store_tool_catalog
+from omweb.routers.store import tool_catalog as store_tool_catalog
 from omweb.main_components.app_core import app
 
 # Mount Canonical Routers
@@ -55,6 +57,13 @@ app.include_router(mcp.router, prefix="/api/mcp", tags=["mcp"])
 app.include_router(setup.router, prefix="/api/setup", tags=["setup"])
 app.include_router(storage.router, prefix="/api/storage", tags=["storage"])
 app.include_router(store_extensions.router, prefix="/api/store/extensions", tags=["store", "extensions"])
+# Route ordering contract: the tool catalog MUST be mounted BEFORE
+# store_rtr. store_rtr declares a catch-all GET /tools/{tool_id} under
+# the /api/store prefix, which would otherwise swallow the literal
+# "catalog" segment and resolve it as a tool lookup (404 "Tool not
+# found"). This mirrors the contract store_rtr already documents for
+# /agents/catalog and /tools/bundles.
+app.include_router(store_tool_catalog.router, prefix="/api/store/tools", tags=["store", "tools", "catalog"])
 app.include_router(store_rtr.router, prefix="/api/store", tags=["store"])
 app.include_router(store_bundles.router, prefix="/api/store/tools", tags=["store", "bundles"])
 app.include_router(store_providers.router, prefix="/api/store/providers", tags=["store", "providers"])

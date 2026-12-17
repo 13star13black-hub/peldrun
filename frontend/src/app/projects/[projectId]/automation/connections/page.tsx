@@ -227,12 +227,12 @@ export default function ProjectConnectionsPage() {
             return (
               <div
                 key={c.connection_id}
-                className="border border-border rounded-lg p-3 bg-card hover:border-rb/40 transition-colors"
+                className="border border-border rounded-md p-3 bg-card hover:border-rb/40 transition-colors"
               >
                 <div className="flex items-center gap-3">
                   {/* Dynamic Icon Container */}
-                  <div className="shrink-0 flex items-center justify-center w-9 h-9 rounded-lg bg-muted/50 border border-border">
-                    <Icon size={18} className="text-foreground" />
+                  <div className="shrink-0 flex items-center justify-center w-18 h-18">
+                    <Icon size={20} className="text-foreground" />
                   </div>
 
                   <div className="flex-1 min-w-0">
